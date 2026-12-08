@@ -40,11 +40,10 @@ export function toSessionUser(user: {
 }
 
 function sessionSecret(): string {
-  return (
-    process.env.SESSION_SECRET?.trim() ||
-    process.env.GOOGLE_CLIENT_SECRET?.trim() ||
-    'dropmai-dev-session-secret'
-  );
+  const configured = process.env.SESSION_SECRET?.trim() || process.env.GOOGLE_CLIENT_SECRET?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') throw new Error('SESSION_SECRET não configurado');
+  return 'dropmai-dev-session-secret';
 }
 
 type SessionPayload = SessionUser & { exp: number; v: 1 };
@@ -70,12 +69,12 @@ export function decodeSession(raw: string | undefined | null): SessionUser | nul
   if (!raw) return null;
 
   // Legacy mock cookie
-  if (raw === 'demo' || raw === DEMO_USER.id) {
+  if (process.env.NODE_ENV !== 'production' && (raw === 'demo' || raw === DEMO_USER.id)) {
     return { ...DEMO_USER };
   }
 
   // Legacy unsigned JSON cookie
-  if (raw.startsWith('{')) {
+  if (process.env.NODE_ENV !== 'production' && raw.startsWith('{')) {
     try {
       const parsed = JSON.parse(raw) as SessionUser;
       if (parsed?.id && parsed?.email) {

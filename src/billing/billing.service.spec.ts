@@ -1,0 +1,91 @@
+import { BillingService } from './billing.service';
+import { PrismaService } from '../prisma/prisma.service';
+
+describe('BillingService checkout', () => {
+  const row = { id: 'bill_1', userId: 'user_1', status: 'PENDING' };
+  const prisma = {
+    user: { findUnique: jest.fn().mockResolvedValue({ id: 'user_1', email: 'seller@example.com', name: 'Seller' }) },
+    billingSubscription: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue(row),
+      update: jest.fn().mockResolvedValue(row),
+    },
+  } as unknown as PrismaService;
+  const service = new BillingService(prisma);
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    process.env.ASAAS_CHECKOUT_ENABLED = 'true';
+    process.env.ASAAS_API_KEY = '$aact_prod_test';
+    process.env.ASAAS_BASE_URL = 'https://api.asaas.com/v3';
+    process.env.FRONTEND_URL = 'https://dropmai.vercel.app';
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ id: 'checkout_1' }) });
+  });
+
+  afterAll(() => { global.fetch = originalFetch; });
+
+  it('sends the server price and recurring 12-month terms to Asaas', async () => {
+    const result = await service.checkout('user_1', 'premium', true);
+    expect(result.url).toBe('https://asaas.com/checkoutSession/show?id=checkout_1');
+    const [url, request] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.asaas.com/v3/checkouts');
+    const body = JSON.parse(request.body as string) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      billingTypes: ['CREDIT_CARD'], chargeTypes: ['RECURRENT'], externalReference: 'bill_1',
+      items: [{ value: 449, quantity: 1 }], subscription: { cycle: 'MONTHLY' },
+    });
+    expect((body.subscription as Record<string, unknown>).endDate).toBeTruthy();
+  });
+
+  it('does not create a real checkout without the accepted term', async () => {
+    await expect(service.checkout('user_1', 'basico', false)).rejects.toThrow('Confirme a fidelidade');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('BillingService webhook processing', () => {
+  const update = jest.fn().mockResolvedValue({});
+  const tx = {
+    asaasWebhookEvent: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({}),
+    },
+    billingSubscription: {
+      findUnique: jest.fn().mockResolvedValue({ id: 'bill_1', status: 'PENDING', monthlyPriceCents: 14900 }),
+      update,
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+  };
+  const prisma = {
+    $transaction: (callback: (client: typeof tx) => Promise<void>) => callback(tx),
+    asaasWebhookEvent: { findMany: jest.fn().mockResolvedValue([]) },
+  } as unknown as PrismaService;
+  const service = new BillingService(prisma);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    tx.asaasWebhookEvent.findUnique.mockResolvedValue(null);
+  });
+
+  it('activates the matching checkout only after CHECKOUT_PAID', async () => {
+    await service.process({ id: 'evt_1', event: 'CHECKOUT_PAID', checkout: { id: 'co_1', customer: 'cus_1', chargeTypes: ['RECURRENT'], items: [{ value: 149, quantity: 1 }] } });
+    expect(tx.billingSubscription.findUnique).toHaveBeenCalledWith({ where: { checkoutId: 'co_1' } });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'bill_1' }, data: expect.objectContaining({ status: 'ACTIVE', asaasCustomerId: 'cus_1' }),
+    }));
+  });
+
+  it('does not process an already completed event again', async () => {
+    tx.asaasWebhookEvent.findUnique.mockResolvedValue({ processedAt: new Date() });
+    await service.process({ id: 'evt_1', event: 'CHECKOUT_PAID', checkout: { id: 'co_1' } });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('does not activate a checkout with a different value', async () => {
+    await service.process({ id: 'evt_2', event: 'CHECKOUT_PAID', checkout: {
+      id: 'co_1', chargeTypes: ['RECURRENT'], items: [{ value: 1, quantity: 1 }],
+    } });
+    expect(update).not.toHaveBeenCalled();
+  });
+});

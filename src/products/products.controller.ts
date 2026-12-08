@@ -14,6 +14,7 @@ import type { SessionUser } from '../auth/auth.types';
 import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
 import { SuppliersService } from '../suppliers/suppliers.service';
+import { BillingService } from '../billing/billing.service';
 
 type ImportBody = {
   /** Internal Dropmai product id (after sync) */
@@ -64,6 +65,7 @@ export class ProductsController {
     private readonly stores: StoresService,
     private readonly suppliers: SuppliersService,
     private readonly prisma: PrismaService,
+    private readonly billing: BillingService,
   ) {}
 
   @Get('stores/:storeId/products')
@@ -172,6 +174,7 @@ export class ProductsController {
     const store = await this.stores.getById(storeId, req.user);
     if (!store) throw new NotFoundException('Loja não encontrada');
 
+    await this.billing.assertCanConnectProduct(req.user.id);
     return this.importProduct(storeId, body);
   }
 
@@ -186,6 +189,7 @@ export class ProductsController {
     const store = await this.stores.getById(storeId, req.user);
     if (!store) throw new NotFoundException('Loja não encontrada');
 
+    await this.billing.assertCanConnectProduct(req.user.id);
     return this.importProduct(storeId, body);
   }
 

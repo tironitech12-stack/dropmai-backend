@@ -1,22 +1,30 @@
-import { Body, Controller, Get, Headers, HttpCode, Post, UnauthorizedException, ServiceUnavailableException } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { timingSafeEqual } from 'crypto';
-import { PrismaService } from '../prisma/prisma.service';
+import { AuthGuard } from '../auth/auth.guard';
+import type { SessionUser } from '../auth/auth.types';
+import { BillingService } from './billing.service';
 import { PLANS } from './plans';
 
 @Controller('api/v1/billing')
 export class BillingController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly billing: BillingService) {}
 
   @Get('plans')
   plans() {
-    return { currency: 'BRL', interval: 'MONTHLY', plans: PLANS };
+    return { currency: 'BRL', interval: 'MONTHLY', termMonths: 12,
+      checkoutEnabled: process.env.ASAAS_CHECKOUT_ENABLED === 'true', plans: PLANS };
   }
 
   @Post('checkout')
-  checkout() {
-    // The existing Asaas key belongs to a production account. Keep checkout
-    // closed until sandbox, webhook verification and persistence are ready.
-    throw new ServiceUnavailableException('Checkout ainda não habilitado');
+  @UseGuards(AuthGuard)
+  checkout(@Req() req: { user: SessionUser }, @Body() body: { planId?: string; acceptedTerm?: boolean }) {
+    return this.billing.checkout(req.user.id, String(body?.planId || ''), body?.acceptedTerm === true);
+  }
+
+  @Get('current')
+  @UseGuards(AuthGuard)
+  current(@Req() req: { user: SessionUser }) {
+    return this.billing.current(req.user.id);
   }
 
   @Post('webhooks/asaas')
@@ -32,11 +40,7 @@ export class BillingController {
     if (typeof body?.id !== 'string' || typeof body?.event !== 'string') {
       throw new UnauthorizedException('Evento inválido');
     }
-    await this.prisma.asaasWebhookEvent.upsert({
-      where: { id: body.id },
-      create: { id: body.id, event: body.event, payload: body as object },
-      update: {},
-    });
+    await this.billing.process(body as { id: string; event: string });
     return { received: true };
   }
 }

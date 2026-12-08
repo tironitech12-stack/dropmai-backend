@@ -1,0 +1,207 @@
+import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '@prisma/client';
+import { PLANS } from './plans';
+
+type AsaasCheckout = { id?: string; link?: string };
+type EventBody = Record<string, unknown> & { id: string; event: string };
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+function value(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function plusMonth(date: Date): Date {
+  const result = new Date(date);
+  result.setUTCMonth(result.getUTCMonth() + 1);
+  return result;
+}
+
+function checkoutCents(checkout: Record<string, unknown>): number {
+  if (!Array.isArray(checkout.items)) return NaN;
+  return Math.round(checkout.items.reduce((sum: number, item: unknown) => {
+    const row = record(item);
+    return sum + Number(row.value) * Number(row.quantity);
+  }, 0) * 100);
+}
+
+@Injectable()
+export class BillingService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async current(userId: string) {
+    const row = await this.prisma.billingSubscription.findFirst({
+      where: { userId }, orderBy: { createdAt: 'desc' },
+    });
+    if (!row) return { subscription: null, hasAccess: false };
+    const paidThrough = !!row.currentPeriodEnd && row.currentPeriodEnd > new Date();
+    return {
+      subscription: {
+        id: row.id, planId: row.planId, status: row.status === 'ACTIVE' && !paidThrough ? 'PAST_DUE' : row.status,
+        currentPeriodEnd: row.currentPeriodEnd, termEndsAt: row.termEndsAt,
+      },
+      hasAccess: row.status === 'ACTIVE' && paidThrough,
+    };
+  }
+
+  async assertCanConnectProduct(userId: string) {
+    if (process.env.ASAAS_CHECKOUT_ENABLED !== 'true') return;
+    const current = await this.current(userId);
+    if (!current.hasAccess || !current.subscription) {
+      throw new ConflictException('Assine um plano para conectar produtos');
+    }
+    const plan = PLANS.find((item) => item.id === current.subscription?.planId);
+    if (!plan) throw new ConflictException('Plano inválido');
+    const count = await this.prisma.storeProduct.count({
+      where: { store: { members: { some: { userId } } } },
+    });
+    if (count >= plan.products) throw new ConflictException('Limite de produtos do plano atingido');
+  }
+
+  async checkout(userId: string, planId: string, acceptedTerm: boolean) {
+    const plan = PLANS.find((item) => item.id === planId);
+    if (!plan) throw new BadRequestException('Plano inválido');
+    if (!acceptedTerm) throw new BadRequestException('Confirme a fidelidade de 12 meses');
+    if (process.env.ASAAS_CHECKOUT_ENABLED !== 'true') {
+      throw new ServiceUnavailableException('Checkout ainda não habilitado');
+    }
+    const apiKey = process.env.ASAAS_API_KEY?.trim();
+    const base = process.env.ASAAS_BASE_URL?.replace(/\/$/, '');
+    if (!apiKey?.startsWith('$aact_prod_') || base !== 'https://api.asaas.com/v3') {
+      throw new ServiceUnavailableException('Asaas de produção não configurado');
+    }
+    const frontend = process.env.FRONTEND_URL?.replace(/\/$/, '');
+    if (!frontend?.startsWith('https://')) {
+      throw new ServiceUnavailableException('FRONTEND_URL inválida');
+    }
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new BadRequestException('Conta não encontrada');
+    const existing = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: { in: ['PENDING', 'ACTIVE'] } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (existing?.status === 'ACTIVE' && existing.currentPeriodEnd && existing.currentPeriodEnd > new Date()) {
+      throw new ConflictException('Já existe uma assinatura ativa');
+    }
+    if (existing?.status === 'PENDING' && existing.checkoutId) {
+      return { url: `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(existing.checkoutId)}` };
+    }
+    const termEndsAt = new Date();
+    termEndsAt.setUTCFullYear(termEndsAt.getUTCFullYear() + 1);
+    const lastDueDate = new Date(termEndsAt.getTime() - 24 * 60 * 60 * 1000);
+    const row = await this.prisma.billingSubscription.create({
+      data: { userId, planId: plan.id, monthlyPriceCents: plan.monthlyPriceCents, termEndsAt },
+    });
+    const due = new Date().toISOString().slice(0, 10);
+    const body = {
+      billingTypes: ['CREDIT_CARD'], chargeTypes: ['RECURRENT'],
+      minutesToExpire: 60, externalReference: row.id,
+      callback: {
+        successUrl: `${frontend}/painel/planos?checkout=concluido`,
+        cancelUrl: `${frontend}/painel/planos?checkout=cancelado`,
+        expiredUrl: `${frontend}/painel/planos?checkout=expirado`,
+      },
+      items: [{ name: `Dropmai ${plan.name}`, description: 'Assinatura mensal', quantity: 1, value: plan.monthlyPriceCents / 100 }],
+      subscription: { cycle: 'MONTHLY', nextDueDate: due, endDate: lastDueDate.toISOString().slice(0, 10) },
+      customerData: { name: user.name || user.email.split('@')[0], email: user.email },
+    };
+    let response: Response;
+    try {
+      response = await fetch(`${base}/checkouts`, {
+        method: 'POST',
+        headers: { access_token: apiKey, 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Dropmai/1.0' },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { status: 'FAILED' } });
+      throw new ServiceUnavailableException('Asaas indisponível');
+    }
+    const result = await response.json().catch(() => ({})) as AsaasCheckout;
+    if (!response.ok || !result.id) {
+      await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { status: 'FAILED' } });
+      throw new ServiceUnavailableException('Asaas recusou o checkout');
+    }
+    await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { checkoutId: result.id } });
+    return { url: result.link || `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(result.id)}` };
+  }
+
+  async process(event: EventBody, replay = false) {
+    const checkout = record(event.checkout);
+    const subscription = record(event.subscription);
+    const payment = record(event.payment);
+    await this.prisma.$transaction(async (tx) => {
+      const old = await tx.asaasWebhookEvent.findUnique({ where: { id: event.id } });
+      if (old?.processedAt) return;
+      await tx.asaasWebhookEvent.upsert({
+        where: { id: event.id },
+        create: { id: event.id, event: event.event, payload: event as unknown as Prisma.InputJsonValue },
+        update: {},
+      });
+      if (event.event === 'CHECKOUT_PAID' && value(checkout.id)) {
+        const row = await tx.billingSubscription.findUnique({ where: { checkoutId: value(checkout.id) } });
+        if (row && row.status === 'PENDING' &&
+            checkoutCents(checkout) === row.monthlyPriceCents &&
+            Array.isArray(checkout.chargeTypes) && checkout.chargeTypes.includes('RECURRENT')) {
+          await tx.billingSubscription.update({ where: { id: row.id }, data: {
+            status: 'ACTIVE', currentPeriodEnd: plusMonth(new Date()), asaasCustomerId: value(checkout.customer) || null,
+          } });
+        }
+      }
+      if (['CHECKOUT_CANCELED', 'CHECKOUT_EXPIRED'].includes(event.event) && value(checkout.id)) {
+        await tx.billingSubscription.updateMany({ where: { checkoutId: value(checkout.id), status: 'PENDING' }, data: { status: 'FAILED' } });
+      }
+      if (event.event === 'SUBSCRIPTION_CREATED' && value(subscription.id)) {
+        let row = value(subscription.externalReference)
+          ? await tx.billingSubscription.findUnique({ where: { id: value(subscription.externalReference) } }) : null;
+        if (!row && value(subscription.customer)) {
+          const matches = await tx.billingSubscription.findMany({ where: {
+            asaasCustomerId: value(subscription.customer), asaasSubscriptionId: null,
+            monthlyPriceCents: Math.round(Number(subscription.value) * 100), status: 'ACTIVE',
+          } });
+          if (matches.length === 1) row = matches[0];
+        }
+        if (row && !row.asaasSubscriptionId &&
+            Math.round(Number(subscription.value) * 100) === row.monthlyPriceCents &&
+            subscription.cycle === 'MONTHLY') {
+          await tx.billingSubscription.update({ where: { id: row.id }, data: { asaasSubscriptionId: value(subscription.id) } });
+        } else if (!row) {
+          return;
+        }
+      }
+      if (['SUBSCRIPTION_INACTIVATED', 'SUBSCRIPTION_DELETED'].includes(event.event) && value(subscription.id)) {
+        await tx.billingSubscription.updateMany({ where: { asaasSubscriptionId: value(subscription.id) }, data: { status: 'CANCELED' } });
+      }
+      const subId = value(payment.subscription);
+      if (subId && ['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event.event)) {
+        const row = await tx.billingSubscription.findUnique({ where: { asaasSubscriptionId: subId } });
+        if (row && Math.round(Number(payment.value) * 100) === row.monthlyPriceCents) {
+          const end = plusMonth(new Date(value(payment.dueDate) || Date.now()));
+          await tx.billingSubscription.update({ where: { id: row.id }, data: {
+            status: 'ACTIVE', lastPaymentId: value(payment.id),
+            currentPeriodEnd: row.currentPeriodEnd && row.currentPeriodEnd > end ? row.currentPeriodEnd : end,
+          } });
+        } else if (!row) return;
+      }
+      if (subId && event.event === 'PAYMENT_REFUNDED' && value(payment.id)) {
+        await tx.billingSubscription.updateMany({ where: { asaasSubscriptionId: subId, lastPaymentId: value(payment.id) }, data: { status: 'SUSPENDED' } });
+      }
+      await tx.asaasWebhookEvent.update({ where: { id: event.id }, data: { processedAt: new Date() } });
+    });
+    if (!replay) {
+      const pending = await this.prisma.asaasWebhookEvent.findMany({
+        where: { processedAt: null }, orderBy: { receivedAt: 'asc' }, take: 50,
+      });
+      for (const stored of pending) {
+        if (stored.id === event.id) continue;
+        const payload = record(stored.payload);
+        if (value(payload.id) && value(payload.event)) {
+          await this.process(payload as EventBody, true);
+        }
+      }
+    }
+  }
+}

@@ -6,6 +6,13 @@ import {
 } from './auth.util';
 
 describe('auth.util session', () => {
+  it('rejects legacy unsigned identities in production', () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    expect(decodeSession('demo')).toBeNull();
+    expect(decodeSession(JSON.stringify({ id: 'other', email: 'x@y.com', name: 'X' }))).toBeNull();
+    process.env.NODE_ENV = previous;
+  });
   it('round-trips a signed session with real user id', () => {
     process.env.SESSION_SECRET = 'test-secret';
     const token = encodeSession({

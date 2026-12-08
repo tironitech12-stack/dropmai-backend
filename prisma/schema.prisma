@@ -76,6 +76,10 @@ model BillingSubscription {
   status             String   @default("PENDING")
   checkoutId         String?  @unique
   asaasSubscriptionId String? @unique
+  currentPeriodEnd   DateTime?
+  lastPaymentId      String?
+  asaasCustomerId    String?
+  termEndsAt         DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
