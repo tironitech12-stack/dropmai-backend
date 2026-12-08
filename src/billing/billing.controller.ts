@@ -27,6 +27,12 @@ export class BillingController {
     return this.billing.current(req.user.id);
   }
 
+  @Post('cancel')
+  @UseGuards(AuthGuard)
+  cancel(@Req() req: { user: SessionUser }) {
+    return this.billing.requestCancellation(req.user.id);
+  }
+
   @Post('webhooks/asaas')
   @HttpCode(200)
   async asaasWebhook(

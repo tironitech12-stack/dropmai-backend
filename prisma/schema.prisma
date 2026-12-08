@@ -80,6 +80,7 @@ model BillingSubscription {
   lastPaymentId      String?
   asaasCustomerId    String?
   termEndsAt         DateTime?
+    cancellationRequestedAt DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 

@@ -43,6 +43,7 @@ export class BillingService {
       subscription: {
         id: row.id, planId: row.planId, status: row.status === 'ACTIVE' && !paidThrough ? 'PAST_DUE' : row.status,
         currentPeriodEnd: row.currentPeriodEnd, termEndsAt: row.termEndsAt,
+        cancellationRequestedAt: row.cancellationRequestedAt,
       },
       hasAccess: row.status === 'ACTIVE' && paidThrough,
     };
@@ -92,7 +93,6 @@ export class BillingService {
     }
     const termEndsAt = new Date();
     termEndsAt.setUTCFullYear(termEndsAt.getUTCFullYear() + 1);
-    const lastDueDate = new Date(termEndsAt.getTime() - 24 * 60 * 60 * 1000);
     const row = await this.prisma.billingSubscription.create({
       data: { userId, planId: plan.id, monthlyPriceCents: plan.monthlyPriceCents, termEndsAt },
     });
@@ -106,7 +106,7 @@ export class BillingService {
         expiredUrl: `${frontend}/painel/planos?checkout=expirado`,
       },
       items: [{ name: `Dropmai ${plan.name}`, description: 'Assinatura mensal', quantity: 1, value: plan.monthlyPriceCents / 100 }],
-      subscription: { cycle: 'MONTHLY', nextDueDate: due, endDate: lastDueDate.toISOString().slice(0, 10) },
+      subscription: { cycle: 'MONTHLY', nextDueDate: due },
       customerData: { name: user.name || user.email.split('@')[0], email: user.email },
     };
     let response: Response;
@@ -127,6 +127,39 @@ export class BillingService {
     }
     await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { checkoutId: result.id } });
     return { url: result.link || `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(result.id)}` };
+  }
+
+  async requestCancellation(userId: string) {
+    const row = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: 'ACTIVE' }, orderBy: { createdAt: 'desc' },
+    });
+    if (!row?.asaasSubscriptionId || !row.termEndsAt) {
+      throw new ConflictException('Assinatura ativa ainda não vinculada ao Asaas');
+    }
+    if (row.cancellationRequestedAt) return this.current(userId);
+    const apiKey = process.env.ASAAS_API_KEY?.trim();
+    const base = process.env.ASAAS_BASE_URL?.replace(/\/$/, '');
+    if (!apiKey?.startsWith('$aact_prod_') || base !== 'https://api.asaas.com/v3') {
+      throw new ServiceUnavailableException('Asaas de produção não configurado');
+    }
+    const afterTerm = row.termEndsAt <= new Date();
+    const lastDueDate = new Date(row.termEndsAt.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    let response: Response;
+    try {
+      response = await fetch(`${base}/subscriptions/${encodeURIComponent(row.asaasSubscriptionId)}`, {
+        method: 'PUT',
+        headers: { access_token: apiKey, 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Dropmai/1.0' },
+        body: JSON.stringify(afterTerm ? { status: 'INACTIVE' } : { endDate: lastDueDate }),
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      throw new ServiceUnavailableException('Asaas indisponível');
+    }
+    if (!response.ok) throw new ServiceUnavailableException('Asaas recusou o agendamento do cancelamento');
+    await this.prisma.billingSubscription.update({ where: { id: row.id }, data: {
+      cancellationRequestedAt: new Date(), ...(afterTerm ? { status: 'CANCELED' } : {}),
+    } });
+    return this.current(userId);
   }
 
   async process(event: EventBody, replay = false) {

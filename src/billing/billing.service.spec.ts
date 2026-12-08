@@ -34,12 +34,40 @@ describe('BillingService checkout', () => {
       billingTypes: ['CREDIT_CARD'], chargeTypes: ['RECURRENT'], externalReference: 'bill_1',
       items: [{ value: 449, quantity: 1 }], subscription: { cycle: 'MONTHLY' },
     });
-    expect((body.subscription as Record<string, unknown>).endDate).toBeTruthy();
+    expect((body.subscription as Record<string, unknown>).endDate).toBeUndefined();
   });
 
   it('does not create a real checkout without the accepted term', async () => {
     await expect(service.checkout('user_1', 'basico', false)).rejects.toThrow('Confirme a fidelidade');
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('BillingService cancellation', () => {
+  const row = { id: 'bill_1', userId: 'user_1', status: 'ACTIVE',
+    asaasSubscriptionId: 'sub_1', termEndsAt: new Date('2027-12-08T00:00:00Z'), cancellationRequestedAt: null };
+  const prisma = { billingSubscription: {
+    findFirst: jest.fn().mockResolvedValue(row), update: jest.fn().mockResolvedValue(row),
+  } } as unknown as PrismaService;
+  const service = new BillingService(prisma);
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    process.env.ASAAS_API_KEY = '$aact_prod_test';
+    process.env.ASAAS_BASE_URL = 'https://api.asaas.com/v3';
+    global.fetch = jest.fn().mockResolvedValue({ ok: true });
+    jest.spyOn(service, 'current').mockResolvedValue({ subscription: null, hasAccess: false });
+  });
+  afterAll(() => { global.fetch = originalFetch; });
+
+  it('schedules the end at the close of the 12-month commitment', async () => {
+    await service.requestCancellation('user_1');
+    const [url, request] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.asaas.com/v3/subscriptions/sub_1');
+    expect(JSON.parse(request.body as string)).toEqual({ endDate: '2027-12-07' });
+    expect((prisma.billingSubscription.update as jest.Mock)).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ cancellationRequestedAt: expect.any(Date) }),
+    }));
   });
 });
 
