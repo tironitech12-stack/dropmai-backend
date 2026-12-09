@@ -10,6 +10,7 @@ describe('BillingService checkout', () => {
       create: jest.fn().mockResolvedValue(row),
       update: jest.fn().mockResolvedValue(row),
     },
+    asaasWebhookEvent: { findMany: jest.fn().mockResolvedValue([]) },
   } as unknown as PrismaService;
   const service = new BillingService(prisma);
   const originalFetch = global.fetch;
@@ -133,6 +134,15 @@ describe('BillingService webhook processing', () => {
     await service.process({ id: 'evt_2', event: 'CHECKOUT_PAID', checkout: {
       id: 'co_1', chargeTypes: ['RECURRENT'], items: [{ value: 1, quantity: 1 }],
     } });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('keeps an early paid event pending until the checkout is linked', async () => {
+    tx.billingSubscription.findUnique.mockResolvedValueOnce(null);
+    await service.process({ id: 'evt_early', event: 'CHECKOUT_PAID', checkout: {
+      id: 'co_early', chargeTypes: ['RECURRENT'], items: [{ value: 149, quantity: 1 }],
+    } });
+    expect(tx.asaasWebhookEvent.update).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
   });
 });

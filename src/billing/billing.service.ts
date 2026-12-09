@@ -144,6 +144,7 @@ export class BillingService {
       throw new ServiceUnavailableException('Asaas recusou o checkout');
     }
     await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { checkoutId: result.id } });
+    await this.retryPendingEvents();
     return { url: result.link || `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(result.id)}` };
   }
 
@@ -194,6 +195,7 @@ export class BillingService {
       });
       if (event.event === 'CHECKOUT_PAID' && value(checkout.id)) {
         const row = await tx.billingSubscription.findUnique({ where: { checkoutId: value(checkout.id) } });
+        if (!row) return;
         if (row && row.status === 'PENDING' &&
             checkoutCents(checkout) === row.monthlyPriceCents &&
             Array.isArray(checkout.chargeTypes) && checkout.chargeTypes.includes('RECURRENT')) {
@@ -242,17 +244,19 @@ export class BillingService {
       }
       await tx.asaasWebhookEvent.update({ where: { id: event.id }, data: { processedAt: new Date() } });
     });
-    if (!replay) {
+    if (!replay) await this.retryPendingEvents(event.id);
+  }
+
+  private async retryPendingEvents(excludeId?: string) {
       const pending = await this.prisma.asaasWebhookEvent.findMany({
         where: { processedAt: null }, orderBy: { receivedAt: 'asc' }, take: 50,
       });
       for (const stored of pending) {
-        if (stored.id === event.id) continue;
+        if (stored.id === excludeId) continue;
         const payload = record(stored.payload);
         if (value(payload.id) && value(payload.event)) {
           await this.process(payload as EventBody, true);
         }
       }
-    }
   }
 }
