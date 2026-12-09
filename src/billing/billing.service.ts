@@ -35,6 +35,8 @@ export class BillingService {
 
   async current(userId: string) {
     const row = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: 'ACTIVE' }, orderBy: { createdAt: 'desc' },
+    }) || await this.prisma.billingSubscription.findFirst({
       where: { userId }, orderBy: { createdAt: 'desc' },
     });
     if (!row) return { subscription: null, hasAccess: false };
@@ -81,22 +83,27 @@ export class BillingService {
     }
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new BadRequestException('Conta não encontrada');
+    const active = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } },
+    });
+    if (active) throw new ConflictException('Já existe uma assinatura ativa');
     const existing = await this.prisma.billingSubscription.findFirst({
-      where: { userId, status: { in: ['PENDING', 'ACTIVE'] } },
+      where: { userId, status: 'PENDING' },
       orderBy: { createdAt: 'desc' },
     });
-    if (existing?.status === 'ACTIVE' && existing.currentPeriodEnd && existing.currentPeriodEnd > new Date()) {
-      throw new ConflictException('Já existe uma assinatura ativa');
-    }
-    if (existing?.status === 'PENDING' && existing.checkoutId) {
+    if (existing?.status === 'PENDING' && existing.checkoutId && existing.planId === plan.id &&
+        existing.createdAt > new Date(Date.now() - 60 * 60 * 1000)) {
       return { url: `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(existing.checkoutId)}` };
+    }
+    if (existing?.status === 'PENDING') {
+      await this.prisma.billingSubscription.update({ where: { id: existing.id }, data: { status: 'FAILED' } });
     }
     const termEndsAt = new Date();
     termEndsAt.setUTCFullYear(termEndsAt.getUTCFullYear() + 1);
     const row = await this.prisma.billingSubscription.create({
       data: { userId, planId: plan.id, monthlyPriceCents: plan.monthlyPriceCents, termEndsAt },
     });
-    const due = new Date().toISOString().slice(0, 10);
+    const due = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
     const body = {
       billingTypes: ['CREDIT_CARD'], chargeTypes: ['RECURRENT'],
       minutesToExpire: 60, externalReference: row.id,

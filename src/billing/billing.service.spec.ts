@@ -15,6 +15,8 @@ describe('BillingService checkout', () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
+    jest.clearAllMocks();
+    (prisma.billingSubscription.findFirst as jest.Mock).mockResolvedValue(null);
     process.env.ASAAS_CHECKOUT_ENABLED = 'true';
     process.env.ASAAS_API_KEY = '$aact_prod_test';
     process.env.ASAAS_BASE_URL = 'https://api.asaas.com/v3';
@@ -35,11 +37,21 @@ describe('BillingService checkout', () => {
       items: [{ value: 449, quantity: 1 }], subscription: { cycle: 'MONTHLY' },
     });
     expect((body.subscription as Record<string, unknown>).endDate).toBeUndefined();
+    expect((body.subscription as Record<string, unknown>).nextDueDate).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
   });
 
   it('does not create a real checkout without the accepted term', async () => {
     await expect(service.checkout('user_1', 'basico', false)).rejects.toThrow('Confirme a fidelidade');
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('creates a new checkout when the pending one expired', async () => {
+    (prisma.billingSubscription.findFirst as jest.Mock)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'old', status: 'PENDING', checkoutId: 'old_checkout', planId: 'basico', createdAt: new Date(0) });
+    await service.checkout('user_1', 'basico', true);
+    expect(prisma.billingSubscription.update).toHaveBeenCalledWith({ where: { id: 'old' }, data: { status: 'FAILED' } });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 });
 
