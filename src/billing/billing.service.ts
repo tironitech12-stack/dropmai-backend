@@ -202,6 +202,7 @@ export class BillingService {
           await tx.billingSubscription.update({ where: { id: row.id }, data: {
             status: 'ACTIVE', currentPeriodEnd: plusMonth(new Date()), asaasCustomerId: value(checkout.customer) || null,
           } });
+          await tx.store.updateMany({ where: { members: { some: { userId: row.userId, role: 'OWNER' } }, status: 'DRAFT' }, data: { status: 'ACTIVE' } });
         }
       }
       if (['CHECKOUT_CANCELED', 'CHECKOUT_EXPIRED'].includes(event.event) && value(checkout.id)) {
@@ -237,6 +238,7 @@ export class BillingService {
             status: 'ACTIVE', lastPaymentId: value(payment.id),
             currentPeriodEnd: row.currentPeriodEnd && row.currentPeriodEnd > end ? row.currentPeriodEnd : end,
           } });
+          await tx.store.updateMany({ where: { members: { some: { userId: row.userId, role: 'OWNER' } }, status: 'DRAFT' }, data: { status: 'ACTIVE' } });
         } else if (!row) return;
       }
       if (subId && event.event === 'PAYMENT_REFUNDED' && value(payment.id)) {

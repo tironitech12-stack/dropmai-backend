@@ -186,7 +186,9 @@ export class StoresService {
         name: input.name.trim(),
         slug,
         description: input.description,
-        status: 'DRAFT',
+        status: (await this.prisma.billingSubscription.findFirst({ where: {
+          userId: dbUser.id, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() },
+        } })) ? 'ACTIVE' : 'DRAFT',
         themeId,
         themeSettings: themeSettings as unknown as Prisma.InputJsonValue,
         members: { create: { userId: dbUser.id, role: 'OWNER' } },
@@ -235,8 +237,12 @@ export class StoresService {
       return null;
     }
 
-    const store = await this.prisma.store.findUnique({ where: { slug } });
-    if (!store) return null;
+    const store = await this.prisma.store.findUnique({ where: { slug }, include: { members: true } });
+    if (!store || store.status !== 'ACTIVE') return null;
+    const owner = store.members.find((member) => member.role === 'OWNER');
+    if (!owner || !(await this.prisma.billingSubscription.findFirst({ where: {
+      userId: owner.userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() },
+    } }))) return null;
     return this.toSummary(store);
   }
 

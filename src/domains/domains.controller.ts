@@ -230,7 +230,10 @@ export class DomainsController {
   @Get('public/domains/lookup')
   async lookup(@Query('host') hostQuery = '') {
     const row = await this.prisma.customDomain.findFirst({
-      where: { domain: normalize(hostQuery), verificationStatus: 'VERIFIED' },
+      where: { domain: normalize(hostQuery), verificationStatus: 'VERIFIED',
+        store: { status: 'ACTIVE', members: { some: { role: 'OWNER', user: {
+          billingSubscriptions: { some: { status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } } },
+        } } } } },
       include: { store: true },
     });
     return {

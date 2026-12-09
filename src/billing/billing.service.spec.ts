@@ -104,6 +104,7 @@ describe('BillingService webhook processing', () => {
       update,
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
+    store: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   };
   const prisma = {
     $transaction: (callback: (client: typeof tx) => Promise<void>) => callback(tx),
@@ -122,6 +123,7 @@ describe('BillingService webhook processing', () => {
     expect(update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'bill_1' }, data: expect.objectContaining({ status: 'ACTIVE', asaasCustomerId: 'cus_1' }),
     }));
+    expect(tx.store.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'ACTIVE' } }));
   });
 
   it('does not process an already completed event again', async () => {
