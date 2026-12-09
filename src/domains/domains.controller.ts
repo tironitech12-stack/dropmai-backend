@@ -67,7 +67,8 @@ export class DomainsController {
     method = 'GET',
     body?: unknown,
   ): Promise<T> {
-    if (!process.env.VERCEL_TOKEN || !process.env.VERCEL_PROJECT_ID)
+    const token = process.env.VERCEL_API_TOKEN || process.env.VERCEL_TOKEN;
+    if (!token || !process.env.VERCEL_PROJECT_ID)
       throw new ServiceUnavailableException(
         'Conexão de domínios indisponível. Contate o suporte.',
       );
@@ -77,7 +78,7 @@ export class DomainsController {
     const response = await fetch(url, {
       method,
       headers: {
-        Authorization: `Bearer ${process.env.VERCEL_TOKEN}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),

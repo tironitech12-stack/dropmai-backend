@@ -1,7 +1,7 @@
 # Domínios próprios
 
 O frontend na Vercel recebe o domínio; o backend no Render gerencia a conexão.
-Configure no Render VERCEL_TOKEN, VERCEL_PROJECT_ID (projeto do frontend) e,
+Configure no Render VERCEL_API_TOKEN, VERCEL_PROJECT_ID (projeto do frontend) e,
 quando aplicável, VERCEL_TEAM_ID. Nunca use NEXT_PUBLIC para essas credenciais.
 É necessário PostgreSQL com as migrações existentes aplicadas.
 

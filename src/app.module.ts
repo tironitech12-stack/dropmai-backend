@@ -9,6 +9,7 @@ import { StoresModule } from './stores/stores.module';
 import { SuppliersModule } from './suppliers/suppliers.module';
 import { ThemesModule } from './themes/themes.module';
 import { BillingModule } from './billing/billing.module';
+import { OrdersModule } from './orders/orders.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { BillingModule } from './billing/billing.module';
     MarketplaceModule,
     SuppliersModule,
     BillingModule,
+    OrdersModule,
   ],
   controllers: [AppController],
 })

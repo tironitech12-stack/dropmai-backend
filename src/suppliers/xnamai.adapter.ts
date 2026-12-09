@@ -149,7 +149,7 @@ function adaptorConfigured(): boolean {
 /**
  * Preferred: Mercos_Adaptor GET /v1/products (X-API-Key)
  * Fallback: Xnamai BI analytics / products
- * Offline: mock catalog (only when nothing configured or forceMock)
+ * Offline: mock catalog only when explicitly enabled.
  */
 export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
   readonly code = 'xnamai';
@@ -178,6 +178,9 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
     source: string;
   }> {
     if (!this.hasLiveSource()) {
+      if (!this.options.forceMock && process.env.DROPMAI_USE_MOCK !== 'true') {
+        return { categories: [], mode: 'live', source: 'unavailable' };
+      }
       const fromMock = new Map<string, string>();
       for (const p of MOCK_XNAMAI_PRODUCTS) {
         if (p.categoryExternalId && p.categoryName) {
@@ -422,15 +425,15 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
           source: 'xnamai-bi-backend',
         };
       } catch (err) {
-        console.warn('[xnamai-adapter] BI failed, using mock', err);
+        console.warn('[xnamai-adapter] BI failed', err);
       }
     }
 
     return {
-      products: MOCK_XNAMAI_PRODUCTS.slice(0, limit),
+      products: [] as SupplierProduct[],
       nextCursor: null as string | null,
-      mode: 'mock' as const,
-      source: 'mock-catalog-fallback',
+      mode: 'live' as const,
+      source: 'unavailable',
     };
   }
 }

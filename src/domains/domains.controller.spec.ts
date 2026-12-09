@@ -37,7 +37,8 @@ describe('Custom domains', () => {
     prisma.customDomain.update.mockImplementation(({ data }) =>
       Promise.resolve({ ...row, ...data }),
     );
-    process.env.VERCEL_TOKEN = 'test';
+    delete process.env.VERCEL_TOKEN;
+    process.env.VERCEL_API_TOKEN = 'test';
     process.env.VERCEL_PROJECT_ID = 'project';
     global.fetch = jest.fn();
   });

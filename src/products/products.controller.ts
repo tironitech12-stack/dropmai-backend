@@ -434,33 +434,15 @@ export class ProductsController {
       take: 100,
     });
 
-    if (listings.length > 0) {
-      return {
-        store,
-        products: listings.map((l) => ({
+    return {
+      store,
+      ordersEnabled: store.status === 'ACTIVE' && this.billing.checkoutEnabled(),
+      products: listings.map((l) => ({
           id: l.id,
           title: l.titleOverride || l.product.title,
           sku: l.product.sku ?? l.product.externalId,
           sellPrice: Number(l.sellPrice),
           stock: Number(l.product.stock),
-        })),
-      };
-    }
-
-    const catalog = await this.prisma.product.findMany({
-      where: { active: true, supplier: { code: 'xnamai' } },
-      take: 24,
-      orderBy: { title: 'asc' },
-    });
-
-    return {
-      store,
-      products: catalog.map((p) => ({
-        id: p.id,
-        title: p.title,
-        sku: p.sku ?? p.externalId,
-        sellPrice: Number((Number(p.costPrice) * 1.35).toFixed(2)),
-        stock: Number(p.stock),
       })),
     };
   }
