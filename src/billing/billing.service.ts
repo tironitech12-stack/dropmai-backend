@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { PLANS } from './plans';
 
@@ -63,7 +63,7 @@ export class BillingService {
   }
 
   async assertCanConnectProduct(userId: string) {
-    if (!this.checkoutEnabled()) return;
+    if (!isDatabaseConfigured()) return;
     const current = await this.current(userId);
     if (!current.hasAccess || !current.subscription) {
       throw new ConflictException('Assine um plano para conectar produtos');
