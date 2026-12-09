@@ -33,10 +33,20 @@ function checkoutCents(checkout: Record<string, unknown>): number {
 export class BillingService {
   constructor(private readonly prisma: PrismaService) {}
 
+  checkoutEnabled() {
+    return process.env.ASAAS_CHECKOUT_ENABLED === 'true' &&
+      process.env.DROPMAI_BILLING_LAUNCH_READY === 'true' &&
+      !!process.env.ASAAS_API_KEY?.trim().startsWith('$aact_prod_') &&
+      process.env.ASAAS_BASE_URL?.replace(/\/$/, '') === 'https://api.asaas.com/v3' &&
+      !!process.env.FRONTEND_URL?.startsWith('https://');
+  }
+
   async current(userId: string) {
-    const row = await this.prisma.billingSubscription.findFirst({
-      where: { userId, status: 'ACTIVE' }, orderBy: { createdAt: 'desc' },
-    }) || await this.prisma.billingSubscription.findFirst({
+    const active = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const row = active || await this.prisma.billingSubscription.findFirst({
       where: { userId }, orderBy: { createdAt: 'desc' },
     });
     if (!row) return { subscription: null, hasAccess: false };
@@ -52,7 +62,7 @@ export class BillingService {
   }
 
   async assertCanConnectProduct(userId: string) {
-    if (process.env.ASAAS_CHECKOUT_ENABLED !== 'true') return;
+    if (!this.checkoutEnabled()) return;
     const current = await this.current(userId);
     if (!current.hasAccess || !current.subscription) {
       throw new ConflictException('Assine um plano para conectar produtos');
@@ -69,7 +79,7 @@ export class BillingService {
     const plan = PLANS.find((item) => item.id === planId);
     if (!plan) throw new BadRequestException('Plano inválido');
     if (!acceptedTerm) throw new BadRequestException('Confirme a fidelidade de 12 meses');
-    if (process.env.ASAAS_CHECKOUT_ENABLED !== 'true') {
+    if (!this.checkoutEnabled()) {
       throw new ServiceUnavailableException('Checkout ainda não habilitado');
     }
     const apiKey = process.env.ASAAS_API_KEY?.trim();
@@ -87,16 +97,17 @@ export class BillingService {
       where: { userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } },
     });
     if (active) throw new ConflictException('Já existe uma assinatura ativa');
-    const existing = await this.prisma.billingSubscription.findFirst({
-      where: { userId, status: 'PENDING' },
-      orderBy: { createdAt: 'desc' },
+    const pending = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: 'PENDING' }, orderBy: { createdAt: 'desc' },
     });
-    if (existing?.status === 'PENDING' && existing.checkoutId && existing.planId === plan.id &&
-        existing.createdAt > new Date(Date.now() - 60 * 60 * 1000)) {
-      return { url: `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(existing.checkoutId)}` };
-    }
-    if (existing?.status === 'PENDING') {
-      await this.prisma.billingSubscription.update({ where: { id: existing.id }, data: { status: 'FAILED' } });
+    if (pending) {
+      const expiresAt = pending.createdAt.getTime() + 60 * 60 * 1000;
+      if (pending.checkoutId && expiresAt > Date.now()) {
+        if (pending.planId !== plan.id) throw new ConflictException('Já existe um checkout pendente de outro plano');
+        return { url: `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(pending.checkoutId)}` };
+      }
+      if (expiresAt > Date.now()) throw new ConflictException('Checkout em preparação. Tente novamente em instantes');
+      await this.prisma.billingSubscription.update({ where: { id: pending.id }, data: { status: 'FAILED' } });
     }
     const termEndsAt = new Date();
     termEndsAt.setUTCFullYear(termEndsAt.getUTCFullYear() + 1);

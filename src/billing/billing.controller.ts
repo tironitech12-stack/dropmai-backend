@@ -12,10 +12,7 @@ export class BillingController {
   @Get('plans')
   plans() {
     return { currency: 'BRL', interval: 'MONTHLY', termMonths: 12,
-      checkoutEnabled: process.env.ASAAS_CHECKOUT_ENABLED === 'true' &&
-        !!process.env.ASAAS_API_KEY?.trim().startsWith('$aact_prod_') &&
-        process.env.ASAAS_BASE_URL?.replace(/\/$/, '') === 'https://api.asaas.com/v3' &&
-        !!process.env.FRONTEND_URL?.startsWith('https://'), plans: PLANS };
+      checkoutEnabled: this.billing.checkoutEnabled(), plans: PLANS };
   }
 
   @Post('checkout')
