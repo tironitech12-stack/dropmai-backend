@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   NotFoundException,
@@ -7,30 +9,83 @@ import {
   Post,
   Query,
   Req,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { resolveTxt } from 'dns/promises';
+import { domainToASCII } from 'url';
 import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
-import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
 
-type MemoryDomain = {
-  id: string;
-  storeId: string;
-  domain: string;
-  isPrimary: boolean;
-  verificationStatus: 'PENDING' | 'VERIFIED' | 'FAILED';
-  verificationToken: string;
+type Hosting = {
+  apexName: string;
+  verified: boolean;
+  verification?: { type: string; domain: string; value: string }[];
 };
+type Config = {
+  misconfigured: boolean;
+  recommendedIPv4?: { rank: number; value: string[] }[];
+  recommendedCNAME?: { rank: number; value: string }[];
+};
+
+class HostingError extends ServiceUnavailableException {
+  constructor(readonly upstreamStatus: number) {
+    super('Não foi possível configurar a hospedagem. Contate o suporte.');
+  }
+}
+
+function normalize(input: string) {
+  const domain = domainToASCII(input.trim().toLowerCase().replace(/\.$/, ''));
+  if (
+    domain.length > 253 ||
+    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) ||
+    /(^|\.)(dropmai\.com\.br|vercel\.app)$/.test(domain)
+  )
+    throw new BadRequestException(
+      'Informe apenas o domínio, sem https ou caminho.',
+    );
+  return domain;
+}
 
 @Controller('api/v1')
 export class DomainsController {
-  private readonly memory: MemoryDomain[] = [];
-
   constructor(
     private readonly stores: StoresService,
     private readonly prisma: PrismaService,
   ) {}
+
+  private async authorize(storeId: string, user: SessionUser) {
+    if (!(await this.stores.getById(storeId, user)))
+      throw new NotFoundException('Loja não encontrada');
+  }
+
+  private async hosting<T>(
+    path: string,
+    method = 'GET',
+    body?: unknown,
+  ): Promise<T> {
+    if (!process.env.VERCEL_TOKEN || !process.env.VERCEL_PROJECT_ID)
+      throw new ServiceUnavailableException(
+        'Conexão de domínios indisponível. Contate o suporte.',
+      );
+    const url = new URL(path, 'https://api.vercel.com');
+    if (process.env.VERCEL_TEAM_ID)
+      url.searchParams.set('teamId', process.env.VERCEL_TEAM_ID);
+    const response = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${process.env.VERCEL_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new HostingError(response.status);
+    return response.json() as Promise<T>;
+  }
 
   @Get('stores/:storeId/domains')
   @UseGuards(AuthGuard)
@@ -38,23 +93,12 @@ export class DomainsController {
     @Req() req: { user: SessionUser },
     @Param('storeId') storeId: string,
   ) {
-    const store = await this.stores.getById(storeId, req.user);
-    if (!store) throw new NotFoundException('Loja não encontrada');
-
-    if (!isDatabaseConfigured()) {
-      return {
-        domains: this.memory.filter((d) => d.storeId === storeId),
-        note: 'DNS verification stub — configure CNAME para dropmai.com.br',
-      };
-    }
-
-    const domains = await this.prisma.customDomain.findMany({
-      where: { storeId },
-      orderBy: { createdAt: 'desc' },
-    });
+    await this.authorize(storeId, req.user);
     return {
-      domains,
-      note: 'DNS verification stub — configure CNAME para dropmai.com.br',
+      domains: await this.prisma.customDomain.findMany({
+        where: { storeId },
+        orderBy: { createdAt: 'desc' },
+      }),
     };
   }
 
@@ -63,77 +107,129 @@ export class DomainsController {
   async attach(
     @Req() req: { user: SessionUser },
     @Param('storeId') storeId: string,
-    @Body() body: { domain?: string; isPrimary?: boolean },
+    @Body() body: { domain?: string },
   ) {
-    const store = await this.stores.getById(storeId, req.user);
-    if (!store) throw new NotFoundException('Loja não encontrada');
-
-    const domain = (body.domain ?? '').trim().toLowerCase();
-    if (!domain || !domain.includes('.')) {
-      return { error: 'Domínio inválido' };
+    await this.authorize(storeId, req.user);
+    const domain = normalize(
+      typeof body.domain === 'string' ? body.domain : '',
+    );
+    const existing = await this.prisma.customDomain.findUnique({
+      where: { domain },
+    });
+    if (existing && existing.storeId !== storeId)
+      throw new ConflictException('Domínio já vinculado a outra loja');
+    try {
+      const row =
+        existing ||
+        (await this.prisma.customDomain.create({
+          data: {
+            storeId,
+            domain,
+            verificationToken: randomBytes(32).toString('hex'),
+          },
+        }));
+      return { domain: row };
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2002')
+        throw new ConflictException('Domínio já vinculado');
+      throw error;
     }
+  }
 
-    const token = `dropmai-verify-${Math.random().toString(36).slice(2, 10)}`;
-
-    if (!isDatabaseConfigured()) {
-      const row: MemoryDomain = {
-        id: `dom-${Date.now()}`,
-        storeId,
-        domain,
-        isPrimary: Boolean(body.isPrimary),
-        verificationStatus: 'PENDING',
-        verificationToken: token,
-      };
-      this.memory.push(row);
+  @Post('stores/:storeId/domains/:domainId/verify')
+  @UseGuards(AuthGuard)
+  async verify(
+    @Req() req: { user: SessionUser },
+    @Param('storeId') storeId: string,
+    @Param('domainId') domainId: string,
+  ) {
+    await this.authorize(storeId, req.user);
+    const row = await this.prisma.customDomain.findFirst({
+      where: { id: domainId, storeId },
+    });
+    if (!row) throw new NotFoundException('Domínio não encontrado');
+    const proof = {
+      type: 'TXT',
+      name: `_dropmai.${row.domain}`,
+      value: `dropmai-site-verification=${row.verificationToken}`,
+    };
+    const txt: string[][] = await resolveTxt(proof.name).catch(
+      (): string[][] => [],
+    );
+    if (
+      !row.verificationToken ||
+      !txt.some((parts) => parts.join('') === proof.value)
+    )
       return {
         domain: row,
-        dns: {
-          type: 'CNAME',
-          host: domain,
-          value: 'cname.dropmai.com.br',
-          txt: `dropmai-site-verification=${token}`,
-        },
+        records: [proof],
+        message: 'Adicione o TXT na GoDaddy e aguarde a propagação.',
       };
+    const project = encodeURIComponent(process.env.VERCEL_PROJECT_ID || '');
+    const path = `/v9/projects/${project}/domains/${encodeURIComponent(row.domain)}`;
+    let hosting: Hosting;
+    try {
+      hosting = await this.hosting<Hosting>(path);
+    } catch (error) {
+      if (!(error instanceof HostingError) || error.upstreamStatus !== 404)
+        throw error;
+      hosting = await this.hosting<Hosting>(
+        `/v10/projects/${project}/domains`,
+        'POST',
+        { name: row.domain },
+      );
     }
-
-    const row = await this.prisma.customDomain.create({
+    if (!hosting.verified) {
+      try {
+        hosting = await this.hosting<Hosting>(`${path}/verify`, 'POST');
+      } catch (error) {
+        if (!(error instanceof HostingError) || error.upstreamStatus !== 400)
+          throw error;
+      }
+    }
+    const config = await this.hosting<Config>(
+      `/v6/domains/${encodeURIComponent(row.domain)}/config?projectIdOrName=${project}`,
+    );
+    const records = [
+      proof,
+      ...(hosting.verification || []).map((item) => ({
+        type: item.type,
+        name: item.domain,
+        value: item.value,
+      })),
+    ];
+    if (row.domain === hosting.apexName) {
+      for (const value of config.recommendedIPv4?.find(
+        (item) => item.rank === 1,
+      )?.value || [])
+        records.push({ type: 'A', name: row.domain, value });
+    } else {
+      const value = config.recommendedCNAME?.find(
+        (item) => item.rank === 1,
+      )?.value;
+      if (value) records.push({ type: 'CNAME', name: row.domain, value });
+    }
+    const ready = hosting.verified && config.misconfigured === false;
+    const domain = await this.prisma.customDomain.update({
+      where: { id: row.id },
       data: {
-        storeId,
-        domain,
-        isPrimary: Boolean(body.isPrimary),
-        verificationStatus: 'PENDING',
-        verificationToken: token,
+        verificationStatus: ready ? 'VERIFIED' : 'PENDING',
+        verifiedAt: ready ? new Date() : null,
       },
     });
-
     return {
-      domain: row,
-      dns: {
-        type: 'CNAME',
-        host: domain,
-        value: 'cname.dropmai.com.br',
-        txt: `dropmai-site-verification=${token}`,
-      },
+      domain,
+      records,
+      message: ready
+        ? 'Domínio conectado. Aguarde a emissão do HTTPS.'
+        : 'Configure os registros na GoDaddy e verifique novamente.',
     };
   }
 
   @Get('public/domains/lookup')
-  async lookup(@Query('host') hostQuery?: string) {
-    const host = (hostQuery ?? '').toLowerCase();
-    if (!host) return { store: null, error: 'host obrigatório' };
-
-    if (!isDatabaseConfigured()) {
-      const found = this.memory.find(
-        (d) => d.domain === host && d.verificationStatus === 'VERIFIED',
-      );
-      return {
-        store: found ? { id: found.storeId, domain: found.domain } : null,
-        note: 'Custom domain mapping stub',
-      };
-    }
-
+  async lookup(@Query('host') hostQuery = '') {
     const row = await this.prisma.customDomain.findFirst({
-      where: { domain: host, verificationStatus: 'VERIFIED' },
+      where: { domain: normalize(hostQuery), verificationStatus: 'VERIFIED' },
       include: { store: true },
     });
     return {

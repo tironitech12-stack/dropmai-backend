@@ -100,4 +100,7 @@ Origens extras (previews Vercel) podem ser acrescentadas em `CORS_ORIGINS`.
 
 ## Render
 
+Domínios próprios: consulte [o fluxo de conexão e DNS](docs/custom-domains.md).
+As rotas usam o modelo CustomDomain existente, sem nova migração.
+
 Bind em `0.0.0.0:$PORT` (já no `main.ts`). Filesystem efêmero — use Postgres gerenciado.
