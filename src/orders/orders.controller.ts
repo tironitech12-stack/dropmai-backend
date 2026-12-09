@@ -26,7 +26,6 @@ export class OrdersController {
 
   @Post('public/stores/:slug/orders')
   async requestOrder(@Param('slug') slug: string, @Body() body: OrderRequest) {
-    if (!this.billing.checkoutEnabled()) throw new ServiceUnavailableException('Pedidos ainda não disponíveis');
     if (body.website) throw new BadRequestException('Pedido inválido');
     const name = String(body.customerName || '').trim();
     const email = String(body.customerEmail || '').trim().toLowerCase();

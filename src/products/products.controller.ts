@@ -436,7 +436,7 @@ export class ProductsController {
 
     return {
       store,
-      ordersEnabled: store.status === 'ACTIVE' && this.billing.checkoutEnabled(),
+      ordersEnabled: store.status === 'ACTIVE',
       products: listings.map((l) => ({
           id: l.id,
           title: l.titleOverride || l.product.title,

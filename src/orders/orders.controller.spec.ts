@@ -29,11 +29,10 @@ describe('Manual storefront orders', () => {
     }) });
   });
 
-  it('does not accept orders while billing launch is closed', async () => {
+  it('continues to accept orders for paid stores when new checkouts are closed', async () => {
     billing.checkoutEnabled.mockReturnValue(false);
-    await expect(controller.requestOrder('minhaloja', { storeProductId: 'listing_1', quantity: 1,
-      customerName: 'Cliente', customerEmail: 'cliente@example.com' }))
-      .rejects.toThrow('Pedidos ainda não disponíveis');
-    expect(prisma.order.create).not.toHaveBeenCalled();
+    await controller.requestOrder('minhaloja', { storeProductId: 'listing_1', quantity: 1,
+      customerName: 'Cliente', customerEmail: 'cliente@example.com' });
+    expect(prisma.order.create).toHaveBeenCalledTimes(1);
   });
 });
