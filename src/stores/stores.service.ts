@@ -126,6 +126,12 @@ export class StoresService {
         .map((s) => this.toSummary(s));
     }
 
+    const paid = await this.prisma.billingSubscription.findFirst({ where: {
+      userId: user.id, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() },
+    } });
+    if (paid) await this.prisma.store.updateMany({ where: {
+      status: 'DRAFT', members: { some: { userId: user.id, role: 'OWNER' } },
+    }, data: { status: 'ACTIVE' } });
     const rows = await this.prisma.store.findMany({
       where: { members: { some: { userId: user.id } } },
       orderBy: { createdAt: 'desc' },

@@ -36,6 +36,7 @@ export class BillingService {
   checkoutEnabled() {
     return process.env.ASAAS_CHECKOUT_ENABLED === 'true' &&
       process.env.DROPMAI_BILLING_LAUNCH_READY === 'true' &&
+      process.env.DROPMAI_LIVE_BILLING_VERIFIED === 'true' &&
       !!process.env.ASAAS_API_KEY?.trim().startsWith('$aact_prod_') &&
       process.env.ASAAS_BASE_URL?.replace(/\/$/, '') === 'https://api.asaas.com/v3' &&
       !!process.env.FRONTEND_URL?.startsWith('https://');
