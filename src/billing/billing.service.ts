@@ -141,7 +141,12 @@ export class BillingService {
     const result = await response.json().catch(() => ({})) as AsaasCheckout;
     if (!response.ok || !result.id) {
       await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { status: 'FAILED' } });
-      throw new ServiceUnavailableException('Asaas recusou o checkout');
+      const errors = (result as { errors?: { description?: string }[] }).errors;
+      const description = Array.isArray(errors) ? errors.map((item) => item.description).filter(Boolean).join('; ').slice(0, 300) : '';
+      if (response.status === 400 || response.status === 422) {
+        throw new BadRequestException(description || 'Asaas recusou os dados do checkout');
+      }
+      throw new ServiceUnavailableException(`Asaas recusou o checkout (HTTP ${response.status})`);
     }
     await this.prisma.billingSubscription.update({ where: { id: row.id }, data: { checkoutId: result.id } });
     await this.retryPendingEvents();
