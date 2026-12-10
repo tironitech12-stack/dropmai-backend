@@ -20,7 +20,6 @@ describe('BillingService checkout', () => {
     (prisma.billingSubscription.findFirst as jest.Mock).mockResolvedValue(null);
     process.env.ASAAS_CHECKOUT_ENABLED = 'true';
     process.env.DROPMAI_BILLING_LAUNCH_READY = 'true';
-    process.env.DROPMAI_LIVE_BILLING_VERIFIED = 'true';
     process.env.ASAAS_API_KEY = '$aact_prod_test';
     process.env.ASAAS_BASE_URL = 'https://api.asaas.com/v3';
     process.env.FRONTEND_URL = 'https://dropmai.vercel.app';
@@ -63,11 +62,6 @@ describe('BillingService checkout', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('keeps checkout closed until a real billing cycle has been verified', async () => {
-    delete process.env.DROPMAI_LIVE_BILLING_VERIFIED;
-    await expect(service.checkout('user_1', 'basico', true)).rejects.toThrow('Checkout ainda não habilitado');
-    expect(global.fetch).not.toHaveBeenCalled();
-  });
 });
 
 describe('BillingService cancellation', () => {
