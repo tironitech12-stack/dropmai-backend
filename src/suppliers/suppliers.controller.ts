@@ -125,7 +125,12 @@ export class SuppliersController {
 
   @Post('sync/xnamai')
   @UseGuards(AuthGuard)
-  syncXnamai(@Body() body: { limit?: number; forceMock?: boolean }) {
-    return this.suppliers.syncXnamai(body ?? {});
+  syncXnamai(@Body() body: { limit?: number }) {
+    // forceMock is intentionally not accepted from clients: it would write demo
+    // rows into the catalog shared by every store.
+    const limit = Number(body?.limit);
+    return this.suppliers.syncXnamai({
+      limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 1000) : undefined,
+    });
   }
 }

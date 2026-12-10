@@ -146,6 +146,15 @@ function adaptorConfigured(): boolean {
   return Boolean(url && key);
 }
 
+/** Every upstream call is bounded: a cold or hung supplier must never hang the panel. */
+const UPSTREAM_TIMEOUT_MS = Number(process.env.XNAMAI_UPSTREAM_TIMEOUT_MS) > 0
+  ? Number(process.env.XNAMAI_UPSTREAM_TIMEOUT_MS)
+  : 15_000;
+
+function timedFetch(url: string, init: RequestInit = {}) {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+}
+
 /**
  * Preferred: Mercos_Adaptor GET /v1/products (X-API-Key)
  * Fallback: Xnamai BI analytics / products
@@ -211,7 +220,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
 
     if (adaptorUrl && adaptorKey) {
       try {
-        const res = await fetch(`${adaptorUrl}/v1/categories`, {
+        const res = await timedFetch(`${adaptorUrl}/v1/categories`, {
           headers: { 'X-API-Key': adaptorKey, Accept: 'application/json' },
         });
         if (!res.ok) throw new Error(`Adaptor categories HTTP ${res.status}`);
@@ -247,7 +256,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
     const biKey = this.options.biApiKey ?? process.env.XNAMAI_BI_API_KEY ?? '';
     if (biUrl && biKey) {
       try {
-        const res = await fetch(
+        const res = await timedFetch(
           `${biUrl}/api/v1/analytics/filter-options?option=categories&page_size=100`,
           {
             headers: { Accept: 'application/json', 'X-API-Key': biKey },
@@ -331,7 +340,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
           const results = await Promise.all(
             pages.map(async (page) => {
               const url = `${biUrl}/api/v1/analytics/products?page=${page}&page_size=100&sort=stock&order=desc&activeOnly=true`;
-              const res = await fetch(url, { headers });
+              const res = await timedFetch(url, { headers });
               if (!res.ok) {
                 console.warn(`[xnamai-adapter] analytics page ${page} HTTP ${res.status}`);
                 return [] as SupplierProduct[];
@@ -378,7 +387,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
           const qs = new URLSearchParams();
           if (cursor) qs.set('alterado_apos', cursor);
           const url = `${adaptorUrl}/v1/products${qs.toString() ? `?${qs}` : ''}`;
-          const res = await fetch(url, {
+          const res = await timedFetch(url, {
             headers: { 'X-API-Key': adaptorKey, Accept: 'application/json' },
           });
           if (!res.ok) throw new Error(`Adaptor HTTP ${res.status}`);
@@ -413,7 +422,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
         if (biBearer) headers.Authorization = `Bearer ${biBearer}`;
         if (biKey) headers['X-API-Key'] = biKey;
 
-        const simple = await fetch(`${biUrl}/api/v1/products?limit=${limit}`, {
+        const simple = await timedFetch(`${biUrl}/api/v1/products?limit=${limit}`, {
           headers,
         });
         if (!simple.ok) throw new Error(`BI HTTP ${simple.status}`);

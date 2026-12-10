@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Controller, Get, HttpException, NotFoundException, Param, Post, Req, ServiceUnavailableException, UseGuards, Body } from '@nestjs/common';
+import { BadRequestException, ConflictException, Controller, Get, HttpException, NotFoundException, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards, Body } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
@@ -6,6 +6,9 @@ import { BillingService } from '../billing/billing.service';
 import { PLANS } from '../billing/plans';
 import { PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
+import { computeDiscount, normalizeCouponCode } from '../coupons/discount';
+import { toCouponLike } from '../coupons/coupons.service';
+import { round2 } from '../common/db';
 
 type OrderRequest = {
   storeProductId?: string;
@@ -14,7 +17,22 @@ type OrderRequest = {
   customerEmail?: string;
   customerPhone?: string;
   notes?: string;
+  couponCode?: string;
   website?: string;
+};
+
+const STATUSES = ['PENDING', 'PAID', 'FULFILLING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'REFUNDED'] as const;
+type Status = (typeof STATUSES)[number];
+
+/** Allowed manual status changes; terminal states cannot be reopened. */
+export const ORDER_TRANSITIONS: Record<Status, Status[]> = {
+  PENDING: ['PAID', 'CANCELLED'],
+  PAID: ['FULFILLING', 'SHIPPED', 'CANCELLED', 'REFUNDED'],
+  FULFILLING: ['SHIPPED', 'CANCELLED', 'REFUNDED'],
+  SHIPPED: ['DELIVERED', 'REFUNDED'],
+  DELIVERED: ['REFUNDED'],
+  CANCELLED: [],
+  REFUNDED: [],
 };
 
 @Controller('api/v1')
@@ -65,28 +83,86 @@ export class OrdersController {
       } });
       if (used >= plan.monthlySales) throw new ConflictException('Limite mensal de pedidos atingido');
     }
-    const total = new Prisma.Decimal(listing.sellPrice).mul(quantity);
-    const order = await this.prisma.order.create({ data: {
-      storeId: store.id, channel: 'STOREFRONT', status: 'PENDING',
-      customerName: name, customerEmail: email, customerPhone: phone || null,
-      notes: notes || null, subtotal: total, total,
-      items: { create: [{ storeProductId: listing.id,
-        title: listing.titleOverride || listing.product.title,
-        sku: listing.product.sku, quantity: new Prisma.Decimal(quantity),
-        unitPrice: listing.sellPrice, total }] },
-    } });
+    const subtotal = new Prisma.Decimal(listing.sellPrice).mul(quantity);
+    const item = { storeProductId: listing.id,
+      title: listing.titleOverride || listing.product.title,
+      sku: listing.product.sku, quantity: new Prisma.Decimal(quantity),
+      unitPrice: listing.sellPrice, total: subtotal };
+    const base = { storeId: store.id, channel: 'STOREFRONT' as const, status: 'PENDING' as const,
+      customerName: name, customerEmail: email, customerPhone: phone || null, notes: notes || null };
+
+    const code = normalizeCouponCode(body.couponCode);
+    if (!code) {
+      const order = await this.prisma.order.create({ data: { ...base, subtotal, total: subtotal, items: { create: [item] } } });
+      return this.accepted(order);
+    }
+
+    // Coupon use is claimed and the order written in one transaction so a code
+    // with limited uses can never be over-spent by concurrent orders.
+    const order = await this.prisma.$transaction(async (tx) => {
+      const coupon = await tx.coupon.findUnique({ where: { storeId_code: { storeId: store.id, code } } });
+      if (!coupon) throw new BadRequestException('Cupom inválido');
+      const { discount, total } = computeDiscount(toCouponLike(coupon), Number(subtotal));
+      const claimed = await tx.coupon.updateMany({
+        where: { id: coupon.id, ...(coupon.maxUses != null ? { usedCount: { lt: coupon.maxUses } } : {}) },
+        data: { usedCount: { increment: 1 } },
+      });
+      if (!claimed.count) throw new ConflictException('Cupom esgotado');
+      return tx.order.create({ data: { ...base, subtotal, discountTotal: new Prisma.Decimal(discount),
+        total: new Prisma.Decimal(total), couponCode: coupon.code, items: { create: [item] } } });
+    });
+    return this.accepted(order);
+  }
+
+  private accepted(order: { id: string; status: string }) {
     return { orderId: order.id, status: order.status, message: 'Pedido enviado à loja. O vendedor entrará em contato para combinar o pagamento e a entrega.' };
   }
 
   @Get('stores/:storeId/orders')
   @UseGuards(AuthGuard)
-  async list(@Param('storeId') storeId: string, @Req() req: { user: SessionUser }) {
+  async list(@Param('storeId') storeId: string, @Req() req: { user: SessionUser },
+    @Query('status') status?: string, @Query('page') pageRaw?: string) {
     if (!(await this.stores.getById(storeId, req.user))) throw new NotFoundException('Loja não encontrada');
-    const orders = await this.prisma.order.findMany({
-      where: { storeId }, include: { items: true }, orderBy: { placedAt: 'desc' }, take: 100,
-    });
-    return { orders: orders.map((order) => ({ ...order, subtotal: Number(order.subtotal),
-      total: Number(order.total), items: order.items.map((item) => ({ ...item,
+    const page = Math.max(1, Math.floor(Number(pageRaw)) || 1);
+    const where: Prisma.OrderWhereInput = { storeId,
+      ...(status && (STATUSES as readonly string[]).includes(status) ? { status: status as Status } : {}) };
+    const [total, orders] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({ where, include: { items: true }, orderBy: { placedAt: 'desc' },
+        skip: (page - 1) * 50, take: 50 }),
+    ]);
+    return { page, total, totalPages: Math.max(1, Math.ceil(total / 50)), orders: orders.map((order) => ({
+      ...order, subtotal: Number(order.subtotal), shippingTotal: Number(order.shippingTotal),
+      discountTotal: Number(order.discountTotal), total: Number(order.total),
+      allowedStatuses: ORDER_TRANSITIONS[order.status],
+      items: order.items.map((item) => ({ ...item,
         quantity: Number(item.quantity), unitPrice: Number(item.unitPrice), total: Number(item.total) })) })) };
+  }
+
+  @Patch('stores/:storeId/orders/:orderId')
+  @UseGuards(AuthGuard)
+  async updateStatus(@Param('storeId') storeId: string, @Param('orderId') orderId: string,
+    @Req() req: { user: SessionUser }, @Body() body: { status?: string }) {
+    if (!(await this.stores.getById(storeId, req.user))) throw new NotFoundException('Loja não encontrada');
+    const next = body?.status as Status;
+    if (!(STATUSES as readonly string[]).includes(next)) throw new BadRequestException('Status inválido');
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findFirst({ where: { id: orderId, storeId } });
+      if (!order) throw new NotFoundException('Pedido não encontrado');
+      if (!ORDER_TRANSITIONS[order.status].includes(next)) {
+        throw new ConflictException(`Não é possível mudar de ${order.status} para ${next}`);
+      }
+      // Conditional write: two concurrent requests cannot both apply the same transition.
+      const moved = await tx.order.updateMany({ where: { id: order.id, status: order.status }, data: { status: next } });
+      if (!moved.count) throw new ConflictException('O pedido foi alterado por outra ação. Recarregue a página.');
+      const updated = { ...order, status: next };
+      // A cancelled/refunded order gives its coupon use back.
+      if (order.couponCode && ['CANCELLED', 'REFUNDED'].includes(next)) {
+        await tx.coupon.updateMany({ where: { storeId, code: order.couponCode, usedCount: { gt: 0 } },
+          data: { usedCount: { decrement: 1 } } });
+      }
+      return { ok: true, order: { id: updated.id, status: updated.status, allowedStatuses: ORDER_TRANSITIONS[updated.status],
+        total: round2(Number(updated.total)) } };
+    });
   }
 }

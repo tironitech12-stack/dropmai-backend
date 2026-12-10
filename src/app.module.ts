@@ -10,6 +10,10 @@ import { SuppliersModule } from './suppliers/suppliers.module';
 import { ThemesModule } from './themes/themes.module';
 import { BillingModule } from './billing/billing.module';
 import { OrdersModule } from './orders/orders.module';
+import { CouponsModule } from './coupons/coupons.module';
+import { CustomersModule } from './customers/customers.module';
+import { ContentModule } from './content/content.module';
+import { InsightsModule } from './insights/insights.module';
 
 @Module({
   imports: [
@@ -23,6 +27,10 @@ import { OrdersModule } from './orders/orders.module';
     SuppliersModule,
     BillingModule,
     OrdersModule,
+    CouponsModule,
+    CustomersModule,
+    ContentModule,
+    InsightsModule,
   ],
   controllers: [AppController],
 })

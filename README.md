@@ -104,3 +104,11 @@ Domínios próprios: consulte [o fluxo de conexão e DNS](docs/custom-domains.md
 As rotas usam o modelo CustomDomain existente, sem nova migração.
 
 Bind em `0.0.0.0:$PORT` (já no `main.ts`). Filesystem efêmero — use Postgres gerenciado.
+
+
+## Testes
+
+- Unitários: `npm test`
+- Ponta a ponta contra PostgreSQL real (migrations já aplicadas):
+  `TEST_DATABASE_URL=postgresql://... npm run test:e2e -- store-operations`
+  (limpa as tabelas do banco informado; use um banco descartável). Sem `TEST_DATABASE_URL` a suíte é ignorada.

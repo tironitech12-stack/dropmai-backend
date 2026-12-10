@@ -134,6 +134,9 @@ model Store {
   storeProducts       StoreProduct[]
   marketplaceAccounts MarketplaceAccount[]
   orders              Order[]
+  coupons             Coupon[]
+  subscribers         StoreSubscriber[]
+  pages               StorePage[]
 }
 
 model StoreMember {
@@ -239,6 +242,8 @@ model StoreProduct {
   storeId         String
   productId       String
   titleOverride   String?
+  descriptionOverride String?
+  imageUrlOverride    String?
   sellPrice       Decimal  @db.Decimal(18, 2)
   markupPercent   Decimal? @db.Decimal(9, 4)
   publishedOnSite Boolean  @default(false)
@@ -318,6 +323,7 @@ model Order {
   discountTotal   Decimal      @default(0) @db.Decimal(18, 2)
   total           Decimal      @db.Decimal(18, 2)
   notes           String?
+  couponCode      String?
   placedAt        DateTime     @default(now())
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
@@ -327,6 +333,7 @@ model Order {
 
   @@index([storeId, placedAt])
   @@index([storeId, status])
+  @@index([storeId, customerEmail])
   @@index([channel, externalOrderId])
 }
 
@@ -357,4 +364,61 @@ model CatalogSyncRun {
   finishedAt   DateTime?
 
   @@index([supplierCode, startedAt])
+}
+
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
+/// Discount code created by the seller and applied server-side on orders.
+model Coupon {
+  id          String     @id @default(cuid())
+  storeId     String
+  code        String
+  type        CouponType
+  value       Decimal    @db.Decimal(18, 2)
+  minSubtotal Decimal?   @db.Decimal(18, 2)
+  maxUses     Int?
+  usedCount   Int        @default(0)
+  startsAt    DateTime?
+  expiresAt   DateTime?
+  active      Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, code])
+  @@index([storeId, active])
+}
+
+/// Newsletter sign-ups collected from the public storefront.
+model StoreSubscriber {
+  id        String   @id @default(cuid())
+  storeId   String
+  email     String
+  createdAt DateTime @default(now())
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, email])
+  @@index([storeId, createdAt])
+}
+
+/// Institutional pages (about, policies, contact) shown on the storefront.
+model StorePage {
+  id        String   @id @default(cuid())
+  storeId   String
+  slug      String
+  title     String
+  body      String
+  published Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, slug])
+  @@index([storeId, published])
 }

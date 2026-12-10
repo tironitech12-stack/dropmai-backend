@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import { MOCK_XNAMAI_PRODUCTS } from './mock-catalog';
@@ -31,7 +31,7 @@ type CatalogDto = {
 };
 
 @Injectable()
-export class SuppliersService {
+export class SuppliersService implements OnModuleInit {
   private readonly memoryCatalog = new Map<string, SupplierProduct>();
   private liveCache:
     | {
@@ -51,10 +51,33 @@ export class SuppliersService {
   >();
   private readonly listResponseTtlMs = 45_000;
 
+  /** In-flight catalog load shared by every concurrent request. */
+  private liveLoad: Promise<NonNullable<SuppliersService['liveCache']>> | null = null;
+
   constructor(private readonly prisma: PrismaService) {
     for (const p of MOCK_XNAMAI_PRODUCTS) {
       this.memoryCatalog.set(p.externalId, p);
     }
+  }
+
+  /** Warm the supplier snapshot at boot so the first panel visit is not a cold fetch. */
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
+    if (!new XnamaiCatalogAdapter().hasLiveSource()) return;
+    void this.loadLiveCatalog().catch((err) =>
+      console.warn('[suppliers] catalog warm-up failed', err),
+    );
+  }
+
+  /** Supplier-side source of truth for one product; the browser is never trusted for these fields. */
+  async findImportProduct(externalId: string): Promise<SupplierProduct | undefined> {
+    const live = await this.loadLiveCatalog().catch(() => null);
+    const fromLive = live?.products.find(
+      (product) => product.externalId === externalId && product.active,
+    );
+    if (fromLive) return fromLive;
+    const known = this.memoryCatalog.get(externalId);
+    return known?.active ? known : undefined;
   }
 
   getMemoryCatalog(): SupplierProduct[] {
@@ -94,15 +117,54 @@ export class SuppliersService {
   }
 
   private async loadLiveCatalog(forceMock?: boolean) {
+    const now = Date.now();
+    const cached = this.liveCache;
+    const fresh = cached && now - cached.at < this.liveTtlFor(cached);
+    if (cached && fresh && !forceMock) return cached;
+
+    // Stale snapshot available: answer immediately and refresh in the background.
+    if (cached && cached.products.length > 0 && !forceMock) {
+      void this.refreshLiveCatalog().catch((err) =>
+        console.warn('[suppliers] background refresh failed', err),
+      );
+      return cached;
+    }
+    return this.refreshLiveCatalog(forceMock);
+  }
+
+  private liveTtlFor(cache: { products: SupplierProduct[] }) {
+    // An empty/unavailable answer is retried quickly instead of being pinned for minutes.
+    return cache.products.length > 0 ? this.liveCacheTtlMs : 15_000;
+  }
+
+  /** One shared, time-boxed load; concurrent callers await the same promise. */
+  private refreshLiveCatalog(forceMock?: boolean) {
+    if (forceMock) return this.fetchLiveCatalog(true);
+    if (!this.liveLoad) {
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Catálogo Xnamai demorou demais para responder')),
+          this.liveLoadDeadlineMs,
+        );
+      });
+      const load = this.fetchLiveCatalog(false);
+      // If the deadline wins, the real load keeps going and still fills the cache.
+      load.catch(() => undefined);
+      this.liveLoad = Promise.race([load, deadline]).finally(() => {
+        clearTimeout(timer);
+        this.liveLoad = null;
+      });
+    }
+    return this.liveLoad;
+  }
+
+  private readonly liveLoadDeadlineMs = 45_000;
+  private lastSyncAt = 0;
+
+  private async fetchLiveCatalog(forceMock?: boolean) {
     const adapter = new XnamaiCatalogAdapter({ forceMock });
     const now = Date.now();
-    if (
-      this.liveCache &&
-      now - this.liveCache.at < this.liveCacheTtlMs &&
-      !forceMock
-    ) {
-      return this.liveCache;
-    }
 
     const [fetched, cats] = await Promise.all([
       adapter.fetchProducts({
@@ -116,10 +178,12 @@ export class SuppliersService {
     let enrichById = new Map<string, SupplierProduct>();
     if (fetched.source.startsWith('xnamai-bi')) {
       try {
-        const mercosEnrich = await adapter.fetchProducts({
-          limit: 500,
-          fullCatalog: false,
-        });
+        const mercosEnrich = await Promise.race([
+          adapter.fetchProducts({ limit: 500, fullCatalog: false }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('enrich timeout')), 8_000).unref(),
+          ),
+        ]);
         if (mercosEnrich.source === 'mercos-adaptor') {
           enrichById = new Map(
             mercosEnrich.products.map((p) => [p.externalId, p] as const),
@@ -516,7 +580,9 @@ export class SuppliersService {
     const warning =
       mode === 'mock'
         ? 'Catálogo mock ativo. Configure MERCOS_ADAPTOR_API_KEY ou XNAMAI_BI_API_KEY (e DROPMAI_USE_MOCK=false) no Render.'
-        : undefined;
+        : source === 'unavailable' || (products.length === 0 && live.products.length === 0)
+          ? 'O fornecedor Xnamai não respondeu a tempo. Atualize a página em alguns instantes.'
+          : undefined;
 
     // Trim category payload for first paint (FE only shows ~40 chips).
     const categoriesOut = categories.slice(0, 48);
@@ -574,9 +640,22 @@ export class SuppliersService {
     limit?: number;
     forceMock?: boolean;
   }): Promise<SupplierSyncResult> {
-    // Fresh sync invalidates assembled list pages + live BI snapshot.
-    this.liveCache = null;
+    // Fresh sync invalidates assembled list pages and marks the live snapshot stale
+    // (it is still served while the refresh runs, so the panel never blocks).
+    if (this.liveCache) this.liveCache.at = 0;
     this.clearListResponseCache();
+    const sinceLast = Date.now() - this.lastSyncAt;
+    if (sinceLast < 30_000) {
+      return {
+        supplierCode: 'xnamai',
+        fetched: 0,
+        upserted: 0,
+        mode: 'live',
+        source: 'cooldown',
+        error: 'Aguarde alguns segundos antes de sincronizar novamente.',
+      };
+    }
+    this.lastSyncAt = Date.now();
 
     const adapter = new XnamaiCatalogAdapter({ forceMock: options?.forceMock });
     const fetched = await adapter.fetchProducts({ limit: options?.limit ?? 200 });
