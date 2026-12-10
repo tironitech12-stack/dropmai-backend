@@ -125,7 +125,6 @@ export class BillingService {
       },
       items: [{ name: `Dropmai ${plan.name}`, description: 'Assinatura mensal', quantity: 1, value: plan.monthlyPriceCents / 100 }],
       subscription: { cycle: 'MONTHLY', nextDueDate: due },
-      customerData: { name: user.name || user.email.split('@')[0], email: user.email },
     };
     let response: Response;
     try {

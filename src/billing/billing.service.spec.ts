@@ -39,6 +39,7 @@ describe('BillingService checkout', () => {
       items: [{ value: 449, quantity: 1 }], subscription: { cycle: 'MONTHLY' },
     });
     expect((body.subscription as Record<string, unknown>).endDate).toBeUndefined();
+    expect(body.customerData).toBeUndefined();
     expect((body.subscription as Record<string, unknown>).nextDueDate).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
   });
 
