@@ -64,6 +64,20 @@ export class StoresService {
       .slice(0, 48);
   }
 
+  async checkSlugAvailability(input: string) {
+    const slug = this.normalizeSlug(input);
+    if (slug.length < 2) return { slug, available: false, suggestions: [] as string[] };
+    const candidates = [...new Set([
+      slug, `${slug}-loja`, `${slug}-br`, `loja-${slug}`, `${slug}-online`,
+      `${slug}-2`, `${slug}-3`, `${slug}-4`,
+    ].map((item) => this.normalizeSlug(item)))].filter((item) => item.length >= 2);
+    const taken = isDatabaseConfigured()
+      ? new Set((await this.prisma.store.findMany({ where: { slug: { in: candidates } }, select: { slug: true } })).map((row) => row.slug))
+      : new Set([...this.memory.values()].map((row) => row.slug));
+    return { slug, available: !taken.has(slug),
+      suggestions: candidates.filter((item) => item !== slug && !taken.has(item)).slice(0, 5) };
+  }
+
   private toSummary(input: {
     id: string;
     slug: string;

@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -17,6 +18,11 @@ import { StoresService } from './stores.service';
 @Controller('api/v1')
 export class StoresController {
   constructor(private readonly stores: StoresService) {}
+
+  @Get('store-names/availability')
+  checkName(@Query('slug') slug = '') {
+    return this.stores.checkSlugAvailability(slug);
+  }
 
   @Get('stores')
   @UseGuards(AuthGuard)
