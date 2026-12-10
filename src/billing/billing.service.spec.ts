@@ -93,6 +93,18 @@ describe('BillingService cancellation', () => {
   });
 });
 
+describe('BillingService test access', () => {
+  it('grants access for a trial without treating it as a paid Asaas subscription', async () => {
+    const trial = { id: 'trial_1', planId: 'basico', status: 'TRIAL',
+      currentPeriodEnd: new Date(Date.now() + 24 * 60 * 60 * 1000), termEndsAt: null,
+      cancellationRequestedAt: null };
+    const prisma = { billingSubscription: { findFirst: jest.fn()
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(trial) } } as unknown as PrismaService;
+    const current = await new BillingService(prisma).current('user_1');
+    expect(current).toMatchObject({ hasAccess: true, subscription: { planId: 'basico', status: 'TRIAL' } });
+  });
+});
+
 describe('BillingService webhook processing', () => {
   const update = jest.fn().mockResolvedValue({});
   const tx = {

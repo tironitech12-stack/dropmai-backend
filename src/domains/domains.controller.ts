@@ -232,7 +232,7 @@ export class DomainsController {
     const row = await this.prisma.customDomain.findFirst({
       where: { domain: normalize(hostQuery), verificationStatus: 'VERIFIED',
         store: { status: 'ACTIVE', members: { some: { role: 'OWNER', user: {
-          billingSubscriptions: { some: { status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } } },
+          billingSubscriptions: { some: { status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() } } },
         } } } } },
       include: { store: true },
     });

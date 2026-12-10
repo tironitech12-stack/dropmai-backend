@@ -46,18 +46,22 @@ export class BillingService {
       where: { userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },
     });
-    const row = active || await this.prisma.billingSubscription.findFirst({
+    const trial = active ? null : await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: 'TRIAL', currentPeriodEnd: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const row = active || trial || await this.prisma.billingSubscription.findFirst({
       where: { userId }, orderBy: { createdAt: 'desc' },
     });
     if (!row) return { subscription: null, hasAccess: false };
     const paidThrough = !!row.currentPeriodEnd && row.currentPeriodEnd > new Date();
     return {
       subscription: {
-        id: row.id, planId: row.planId, status: row.status === 'ACTIVE' && !paidThrough ? 'PAST_DUE' : row.status,
+        id: row.id, planId: row.planId, status: ['ACTIVE', 'TRIAL'].includes(row.status) && !paidThrough ? 'PAST_DUE' : row.status,
         currentPeriodEnd: row.currentPeriodEnd, termEndsAt: row.termEndsAt,
         cancellationRequestedAt: row.cancellationRequestedAt,
       },
-      hasAccess: row.status === 'ACTIVE' && paidThrough,
+      hasAccess: ['ACTIVE', 'TRIAL'].includes(row.status) && paidThrough,
     };
   }
 

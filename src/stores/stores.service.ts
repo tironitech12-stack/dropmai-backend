@@ -141,7 +141,7 @@ export class StoresService {
     }
 
     const paid = await this.prisma.billingSubscription.findFirst({ where: {
-      userId: user.id, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() },
+      userId: user.id, status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() },
     } });
     if (paid) await this.prisma.store.updateMany({ where: {
       status: 'DRAFT', members: { some: { userId: user.id, role: 'OWNER' } },
@@ -207,7 +207,7 @@ export class StoresService {
         slug,
         description: input.description,
         status: (await this.prisma.billingSubscription.findFirst({ where: {
-          userId: dbUser.id, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() },
+          userId: dbUser.id, status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() },
         } })) ? 'ACTIVE' : 'DRAFT',
         themeId,
         themeSettings: themeSettings as unknown as Prisma.InputJsonValue,
@@ -261,7 +261,7 @@ export class StoresService {
     if (!store || store.status !== 'ACTIVE') return null;
     const owner = store.members.find((member) => member.role === 'OWNER');
     if (!owner || !(await this.prisma.billingSubscription.findFirst({ where: {
-      userId: owner.userId, status: 'ACTIVE', currentPeriodEnd: { gt: new Date() },
+      userId: owner.userId, status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() },
     } }))) return null;
     return this.toSummary(store);
   }
