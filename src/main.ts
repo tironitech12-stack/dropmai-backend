@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { ValidationPipe } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 
@@ -23,7 +24,7 @@ function resolveCorsOrigins(): string[] {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   const origins = resolveCorsOrigins();
   console.log(`CORS origins: ${origins.join(', ')}`);
@@ -41,6 +42,8 @@ async function bootstrap() {
     ],
     optionsSuccessStatus: 204,
   });
+  // Image uploads arrive as raw bytes (Content-Type: image/*); the controller validates them by content.
+  app.useBodyParser('raw', { type: 'image/*', limit: '3mb' });
   app.use(cookieParser());
   app.useGlobalPipes(
     new ValidationPipe({

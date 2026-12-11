@@ -137,6 +137,7 @@ model Store {
   marketplaceAccounts MarketplaceAccount[]
   orders              Order[]
   customers           StoreCustomer[]
+  images              StoreImage[]
   coupons             Coupon[]
   subscribers         StoreSubscriber[]
   pages               StorePage[]
@@ -503,4 +504,18 @@ model StoreCustomer {
   orders Order[]
 
   @@unique([storeId, email])
+}
+
+/// Photos uploaded by sellers for their storefront (banner, tiles, logo). Kept in the database: no external storage needed.
+model StoreImage {
+  id        String   @id @default(cuid())
+  storeId   String
+  mime      String
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, createdAt])
 }
