@@ -1,8 +1,9 @@
-import { BadRequestException, Body, Controller, Get, Put, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpException, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
 import { requireDatabase } from '../common/db';
 import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
+import { SubaccountsService, type SubaccountInput } from './subaccounts.service';
 import { isValidCpfOrCnpj, digitsOnly, maskDocument, maskPixKey, normalizePixKey, PIX_KEY_TYPES } from './documents';
 
 type PayoutBody = { holderName?: string; document?: string; pixKeyType?: string; pixKey?: string };
@@ -10,7 +11,8 @@ type PayoutBody = { holderName?: string; document?: string; pixKeyType?: string;
 @Controller('api/v1/payout-account')
 @UseGuards(AuthGuard)
 export class PayoutsController {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly attempts = new Map<string, { count: number; until: number }>();
+  constructor(private readonly prisma: PrismaService, private readonly subaccounts: SubaccountsService) {}
 
   /** Never returns the full document or key: only masked values. */
   @Get()
@@ -46,13 +48,28 @@ export class PayoutsController {
     return { available: true, account: this.view(row) };
   }
 
-  private view(row: { holderName: string; document: string; pixKeyType: string; pixKey: string; asaasWalletId: string | null; updatedAt: Date }) {
+  /** Creates the Asaas subaccount that makes automatic split possible. Needs the payout data first. */
+  @Post('subaccount')
+  async createSubaccount(@Req() req: { user: SessionUser }, @Body() body: SubaccountInput) {
+    requireDatabase();
+    const now = Date.now();
+    const prev = this.attempts.get(req.user.id);
+    const bucket = prev && prev.until > now ? prev : { count: 0, until: now + 10 * 60_000 };
+    if (bucket.count >= 4) throw new HttpException('Muitas tentativas. Aguarde alguns minutos.', 429);
+    bucket.count += 1;
+    this.attempts.set(req.user.id, bucket);
+    return this.subaccounts.create(req.user, body ?? {});
+  }
+
+  private view(row: { holderName: string; document: string; pixKeyType: string; pixKey: string; asaasWalletId: string | null; subaccountStatus: string; updatedAt: Date }) {
     return {
       holderName: row.holderName,
       documentMasked: maskDocument(row.document),
       pixKeyType: row.pixKeyType,
       pixKeyMasked: maskPixKey(row.pixKeyType, row.pixKey),
-      settlement: row.asaasWalletId ? 'AUTOMATIC_SPLIT' : 'MANUAL',
+      settlement: row.subaccountStatus === 'APPROVED' && row.asaasWalletId ? 'AUTOMATIC_SPLIT' : 'MANUAL',
+      subaccountStatus: row.subaccountStatus,
+      subaccountAvailable: this.subaccounts.enabled(),
       updatedAt: row.updatedAt,
     };
   }

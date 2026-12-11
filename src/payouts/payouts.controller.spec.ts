@@ -1,11 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { PayoutsController } from './payouts.controller';
 import { PrismaService } from '../prisma/prisma.service';
+import { SubaccountsService } from './subaccounts.service';
 
 describe('PayoutsController', () => {
-  const upsert = jest.fn().mockImplementation(async ({ create }) => ({ ...create, asaasWalletId: null, updatedAt: new Date() }));
+  const upsert = jest.fn().mockImplementation(async ({ create }) => ({ ...create, asaasWalletId: null, subaccountStatus: 'NONE', updatedAt: new Date() }));
   const prisma = { payoutAccount: { upsert, findUnique: jest.fn() } } as unknown as PrismaService;
-  const controller = new PayoutsController(prisma);
+  const controller = new PayoutsController(prisma, new SubaccountsService(prisma));
   const req = { user: { id: 'u1', email: 'a@b.com', name: 'A' } };
 
   beforeEach(() => {

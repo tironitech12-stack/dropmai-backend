@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { PrismaService } from '../prisma/prisma.service';
 import { isValidCpfOrCnpj, digitsOnly } from '../payouts/documents';
 import { ORDER_PAYMENT_REF } from './order-payments.events';
+import { computePlatformFee } from '../billing/fees';
 
 const ALLOWED_BASES = ['https://api.asaas.com/v3', 'https://api-sandbox.asaas.com/v3', 'https://sandbox.asaas.com/api/v3'];
 const MIN_CENTS = 500; // Asaas minimum charge
@@ -25,9 +26,14 @@ export class OrderPaymentsService {
     return !!(await this.prisma.payoutAccount.findUnique({ where: { userId: ownerUserId }, select: { id: true } }));
   }
 
-  private feePercent(): number {
-    const fee = Number(process.env.PLATFORM_FEE_PERCENT ?? 0);
-    return Number.isFinite(fee) && fee >= 0 && fee < 100 ? fee : 0;
+  /** Plan the store owner is paying for right now (null = none readable; the fee then defaults to Básico). */
+  private async ownerPlanId(userId: string): Promise<string | null> {
+    const sub = await this.prisma.billingSubscription.findFirst({
+      where: { userId, status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+      select: { planId: true },
+    });
+    return sub?.planId ?? null;
   }
 
   private async asaas<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
@@ -88,9 +94,11 @@ export class OrderPaymentsService {
     }
 
     // Row first: its id is our externalReference, so a webhook can never arrive for an unknown payment.
-    const feeCents = Math.round((amountCents * this.feePercent()) / 100);
+    const { feeCents, sellerCents } = computePlatformFee(amountCents, await this.ownerPlanId(owner!.userId));
+    // Split only once the seller's Asaas subaccount is approved; a pending one would be refused by the gateway.
+    const splitWallet = payout.subaccountStatus === 'APPROVED' ? payout.asaasWalletId : null;
     const row = await this.prisma.orderPayment.create({
-      data: { orderId, amountCents, platformFeeCents: feeCents, splitWalletId: payout.asaasWalletId },
+      data: { orderId, amountCents, platformFeeCents: feeCents, splitWalletId: splitWallet },
     });
     try {
       const customer = await this.asaas<{ id?: string }>('POST', '/customers', {
@@ -99,9 +107,8 @@ export class OrderPaymentsService {
       });
       if (!customer.id) throw new ServiceUnavailableException('Gateway não retornou o cliente');
       const due = new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
-      const split = payout.asaasWalletId
-        ? [{ walletId: payout.asaasWalletId, percentualValue: Number((100 - this.feePercent()).toFixed(2)) }]
-        : undefined;
+      // Fixed value (not a percentage): the seller gets exactly the sale minus our fee.
+      const split = splitWallet ? [{ walletId: splitWallet, fixedValue: sellerCents / 100 }] : undefined;
       const charge = await this.asaas<{ id?: string }>('POST', '/payments', {
         customer: customer.id, billingType: 'PIX', value: amountCents / 100, dueDate: due,
         description: `Pedido ${order.id} - ${order.store.name}`.slice(0, 500),

@@ -438,6 +438,10 @@ model PayoutAccount {
   pixKey        String
   /// Asaas subaccount wallet used for split. Null = platform collects and settles manually.
   asaasWalletId String?
+  /// Asaas subaccount id and its activation state: NONE | PENDING (created, owner still
+  /// finishing KYC at Asaas) | APPROVED (the only state in which split is used).
+  asaasAccountId    String?  @unique
+  subaccountStatus  String   @default("NONE")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

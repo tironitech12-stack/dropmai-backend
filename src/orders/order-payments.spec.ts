@@ -9,7 +9,8 @@ const order = { id: 'order_1', storeId: 'store_1', channel: 'STOREFRONT', status
 function makePrisma(over: Record<string, unknown> = {}) {
   return {
     order: { findUnique: jest.fn().mockResolvedValue(order) },
-    payoutAccount: { findUnique: jest.fn().mockResolvedValue({ id: 'p1', asaasWalletId: null }) },
+    payoutAccount: { findUnique: jest.fn().mockResolvedValue({ id: 'p1', asaasWalletId: null, subaccountStatus: 'NONE' }) },
+    billingSubscription: { findFirst: jest.fn().mockResolvedValue({ planId: 'basico' }) },
     orderPayment: {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 'op_1' }),
@@ -25,7 +26,6 @@ describe('OrderPaymentsService', () => {
     process.env.ORDER_PAYMENTS_ENABLED = 'true';
     process.env.ASAAS_API_KEY = 'test_key';
     process.env.ASAAS_BASE_URL = 'https://api-sandbox.asaas.com/v3';
-    delete process.env.PLATFORM_FEE_PERCENT;
     global.fetch = jest.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'cus_1' }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'pay_1' }) })
@@ -52,12 +52,29 @@ describe('OrderPaymentsService', () => {
     expect(charge.split).toBeUndefined();
   });
 
-  it('adds a split to the seller wallet only when the platform set one, minus the platform fee', async () => {
-    process.env.PLATFORM_FEE_PERCENT = '5';
-    const prisma = makePrisma({ payoutAccount: { findUnique: jest.fn().mockResolvedValue({ id: 'p1', asaasWalletId: 'w_1' }) } });
+  it('splits with a fixed seller value (sale minus plan fee) only once the subaccount is approved', async () => {
+    const approved = { id: 'p1', asaasWalletId: 'w_1', subaccountStatus: 'APPROVED' };
+    const prisma = makePrisma({ payoutAccount: { findUnique: jest.fn().mockResolvedValue(approved) } });
     await new OrderPaymentsService(prisma).createPix('order_1', 'cli@example.com', '52998224725');
     const charge = JSON.parse(((global.fetch as jest.Mock).mock.calls[1][1] as RequestInit).body as string);
-    expect(charge.split).toEqual([{ walletId: 'w_1', percentualValue: 95 }]);
+    // R$ 149,90 on Básico: 4% (R$ 5,996 -> 600) + R$ 0,49 = R$ 6,49 fee, seller R$ 143,41
+    expect(charge.split).toEqual([{ walletId: 'w_1', fixedValue: 143.41 }]);
+    expect(prisma.orderPayment.create).toHaveBeenCalledWith({ data: expect.objectContaining({ platformFeeCents: 649, splitWalletId: 'w_1' }) });
+  });
+
+  it('does not split while the subaccount is still pending, even with a wallet id saved', async () => {
+    const pending = { id: 'p1', asaasWalletId: 'w_1', subaccountStatus: 'PENDING' };
+    const prisma = makePrisma({ payoutAccount: { findUnique: jest.fn().mockResolvedValue(pending) } });
+    await new OrderPaymentsService(prisma).createPix('order_1', 'cli@example.com', '52998224725');
+    const charge = JSON.parse(((global.fetch as jest.Mock).mock.calls[1][1] as RequestInit).body as string);
+    expect(charge.split).toBeUndefined();
+  });
+
+  it('uses the fee of the plan the owner is paying for', async () => {
+    const prisma = makePrisma({ billingSubscription: { findFirst: jest.fn().mockResolvedValue({ planId: 'max' }) } });
+    await new OrderPaymentsService(prisma).createPix('order_1', 'cli@example.com', '52998224725');
+    // 2,7% of 14990 = 404.73 -> 405 + 49
+    expect(prisma.orderPayment.create).toHaveBeenCalledWith({ data: expect.objectContaining({ platformFeeCents: 454 }) });
   });
 
   it('hides orders from a wrong e-mail and refuses sellers without a payout account', async () => {
