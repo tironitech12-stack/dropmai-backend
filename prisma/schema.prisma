@@ -136,6 +136,7 @@ model Store {
   storeProducts       StoreProduct[]
   marketplaceAccounts MarketplaceAccount[]
   orders              Order[]
+  customers           StoreCustomer[]
   coupons             Coupon[]
   subscribers         StoreSubscriber[]
   pages               StorePage[]
@@ -326,17 +327,20 @@ model Order {
   total           Decimal      @db.Decimal(18, 2)
   notes           String?
   couponCode      String?
+  customerId      String?
   placedAt        DateTime     @default(now())
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
   store Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  customer StoreCustomer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
   items OrderItem[]
   payments OrderPayment[]
 
   @@index([storeId, placedAt])
   @@index([storeId, status])
   @@index([storeId, customerEmail])
+  @@index([customerId])
   @@index([channel, externalOrderId])
 }
 
@@ -483,4 +487,20 @@ model PayoutTransfer {
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId, createdAt])
+}
+
+/// Buyer account that exists only inside one store (same e-mail in two stores = two accounts).
+model StoreCustomer {
+  id           String   @id @default(cuid())
+  storeId      String
+  email        String
+  name         String
+  phone        String?
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  store  Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  @@unique([storeId, email])
 }

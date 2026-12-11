@@ -15,6 +15,7 @@ import { CustomersModule } from './customers/customers.module';
 import { ContentModule } from './content/content.module';
 import { InsightsModule } from './insights/insights.module';
 import { PayoutsModule } from './payouts/payouts.module';
+import { StorefrontCustomersModule } from './storefront-customers/storefront-customers.module';
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { PayoutsModule } from './payouts/payouts.module';
     ContentModule,
     InsightsModule,
     PayoutsModule,
+    StorefrontCustomersModule,
   ],
   controllers: [AppController],
 })

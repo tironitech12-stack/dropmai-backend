@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Controller, Get, HttpException, NotFoundException, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards, Body } from '@nestjs/common';
+import { BadRequestException, ConflictException, Controller, Get, Headers, HttpException, NotFoundException, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards, Body } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
@@ -10,6 +10,7 @@ import { computeDiscount, normalizeCouponCode } from '../coupons/discount';
 import { toCouponLike } from '../coupons/coupons.service';
 import { round2 } from '../common/db';
 import { OrderPaymentsService } from './order-payments.service';
+import { bearer, verifyCustomerToken } from '../storefront-customers/customer-token';
 
 type OrderRequest = {
   storeProductId?: string;
@@ -44,7 +45,7 @@ export class OrdersController {
     private readonly billing: BillingService, private readonly payments: OrderPaymentsService) {}
 
   @Post('public/stores/:slug/orders')
-  async requestOrder(@Param('slug') slug: string, @Body() body: OrderRequest) {
+  async requestOrder(@Param('slug') slug: string, @Body() body: OrderRequest, @Headers('authorization') auth?: string) {
     if (body.website) throw new BadRequestException('Pedido inválido');
     const name = String(body.customerName || '').trim();
     const email = String(body.customerEmail || '').trim().toLowerCase();
@@ -90,7 +91,11 @@ export class OrdersController {
       title: listing.titleOverride || listing.product.title,
       sku: listing.product.sku, quantity: new Prisma.Decimal(quantity),
       unitPrice: listing.sellPrice, total: subtotal };
-    const base = { storeId: store.id, channel: 'STOREFRONT' as const, status: 'PENDING' as const,
+    // A logged-in buyer of THIS store gets the order attached to their account.
+    const claims = verifyCustomerToken(bearer(auth));
+    const buyer = claims && claims.sid === store.id
+      ? await this.prisma.storeCustomer.findFirst({ where: { id: claims.cid, storeId: store.id }, select: { id: true } }) : null;
+    const base = { storeId: store.id, customerId: buyer?.id ?? null, channel: 'STOREFRONT' as const, status: 'PENDING' as const,
       customerName: name, customerEmail: email, customerPhone: phone || null, notes: notes || null };
 
     const code = normalizeCouponCode(body.couponCode);
