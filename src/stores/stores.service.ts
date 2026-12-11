@@ -4,6 +4,7 @@ import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import type { SessionUser } from '../auth/auth.types';
 import {
   THEME_CATALOG,
+  THEME_NICHES,
   buildDefaultSettings,
   ensureAddedThemeIds,
   getThemeDefinition,
@@ -128,6 +129,7 @@ export class StoresService {
       free: t.free,
       previewAccent: t.previewAccent,
       previewAccent2: t.previewAccent2 ?? t.previewAccent,
+      niche: THEME_NICHES[t.id] ?? 'Geral',
       defaultSettings: t.defaultSettings,
     }));
   }
