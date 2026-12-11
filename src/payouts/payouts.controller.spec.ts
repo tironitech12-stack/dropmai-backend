@@ -41,4 +41,13 @@ describe('PayoutsController', () => {
     process.env.DROPMAI_USE_MOCK = 'true';
     await expect(controller.save(req, valid)).rejects.toThrow();
   });
+
+  it('balance counts only unsplit received sales of stores the user owns, net of fee and transfers', async () => {
+    const paid = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+    const findMany = jest.fn().mockResolvedValueOnce([{ amountCents: 10000, platformFeeCents: 649, paidAt: paid }]).mockResolvedValueOnce([]);
+    const db = { orderPayment: { findMany }, payoutTransfer: { findMany: findMany, aggregate: jest.fn().mockResolvedValue({ _sum: { amountCents: 1000 } }) } } as unknown as PrismaService;
+    const result = await new PayoutsController(db, new SubaccountsService(db)).balance(req);
+    expect(findMany.mock.calls[0][0].where).toMatchObject({ status: 'RECEIVED', splitWalletId: null, order: { store: { members: { some: { userId: 'u1', role: 'OWNER' } } } } });
+    expect(result).toMatchObject({ availableCents: 8351, heldCents: 0, transferredCents: 1000 });
+  });
 });

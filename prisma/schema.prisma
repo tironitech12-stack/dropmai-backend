@@ -67,6 +67,7 @@ model User {
   marketplaceAccounts MarketplaceAccount[]
   billingSubscriptions BillingSubscription[]
   payoutAccount PayoutAccount?
+  payoutTransfers PayoutTransfer[]
 }
 
 model BillingSubscription {
@@ -468,4 +469,18 @@ model OrderPayment {
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@index([orderId, status])
+}
+
+/// A manual transfer the platform made to a seller (Pix to the registered key). Written only
+/// by the operator script; the seller balance is paid sales minus these.
+model PayoutTransfer {
+  id          String   @id @default(cuid())
+  userId      String
+  amountCents Int
+  note        String?
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
 }

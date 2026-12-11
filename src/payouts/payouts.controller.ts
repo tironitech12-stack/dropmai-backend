@@ -3,6 +3,7 @@ import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
 import { requireDatabase } from '../common/db';
 import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
+import { computeBalance, holdDays } from './balance';
 import { SubaccountsService, type SubaccountInput } from './subaccounts.service';
 import { isValidCpfOrCnpj, digitsOnly, maskDocument, maskPixKey, normalizePixKey, PIX_KEY_TYPES } from './documents';
 
@@ -46,6 +47,22 @@ export class PayoutsController {
       update: { holderName, document, pixKeyType: type, pixKey: key },
     });
     return { available: true, account: this.view(row) };
+  }
+
+  /** What the platform owes this seller for sales it collected itself (sales paid by split are not counted). */
+  @Get('balance')
+  async balance(@Req() req: { user: SessionUser }) {
+    if (!isDatabaseConfigured()) return { available: false };
+    const [sales, transfers] = await Promise.all([
+      this.prisma.orderPayment.findMany({
+        where: { status: 'RECEIVED', splitWalletId: null, order: { store: { members: { some: { userId: req.user.id, role: 'OWNER' } } } } },
+        select: { amountCents: true, platformFeeCents: true, paidAt: true },
+      }),
+      this.prisma.payoutTransfer.findMany({ where: { userId: req.user.id }, orderBy: { createdAt: 'desc' }, take: 50, select: { amountCents: true, note: true, createdAt: true } }),
+    ]);
+    const total = await this.prisma.payoutTransfer.aggregate({ where: { userId: req.user.id }, _sum: { amountCents: true } });
+    const balance = computeBalance(sales, total._sum.amountCents ?? 0);
+    return { available: true, holdDays: holdDays(), ...balance, transfers };
   }
 
   /** Creates the Asaas subaccount that makes automatic split possible. Needs the payout data first. */
