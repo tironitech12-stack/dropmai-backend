@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, ServiceUnavailableE
 import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { PLANS } from './plans';
+import { applyOrderPaymentEvent } from '../orders/order-payments.events';
 
 type AsaasCheckout = { id?: string; link?: string };
 type EventBody = Record<string, unknown> & { id: string; event: string };
@@ -201,6 +202,11 @@ export class BillingService {
         create: { id: event.id, event: event.event, payload: event as unknown as Prisma.InputJsonValue },
         update: {},
       });
+      // Storefront order payments share this webhook URL; they carry our own reference.
+      if (await applyOrderPaymentEvent(tx, event)) {
+        await tx.asaasWebhookEvent.update({ where: { id: event.id }, data: { processedAt: new Date() } });
+        return;
+      }
       if (event.event === 'CHECKOUT_PAID' && value(checkout.id)) {
         const row = await tx.billingSubscription.findUnique({ where: { checkoutId: value(checkout.id) } });
         if (!row) return;

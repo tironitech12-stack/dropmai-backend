@@ -9,6 +9,7 @@ import { StoresService } from '../stores/stores.service';
 import { computeDiscount, normalizeCouponCode } from '../coupons/discount';
 import { toCouponLike } from '../coupons/coupons.service';
 import { round2 } from '../common/db';
+import { OrderPaymentsService } from './order-payments.service';
 
 type OrderRequest = {
   storeProductId?: string;
@@ -40,7 +41,7 @@ export class OrdersController {
   private readonly attempts = new Map<string, { count: number; until: number }>();
 
   constructor(private readonly prisma: PrismaService, private readonly stores: StoresService,
-    private readonly billing: BillingService) {}
+    private readonly billing: BillingService, private readonly payments: OrderPaymentsService) {}
 
   @Post('public/stores/:slug/orders')
   async requestOrder(@Param('slug') slug: string, @Body() body: OrderRequest) {
@@ -83,6 +84,7 @@ export class OrdersController {
       } });
       if (used >= plan.monthlySales) throw new ConflictException('Limite mensal de pedidos atingido');
     }
+    const online = await this.payments.availableForOwner(owner.userId);
     const subtotal = new Prisma.Decimal(listing.sellPrice).mul(quantity);
     const item = { storeProductId: listing.id,
       title: listing.titleOverride || listing.product.title,
@@ -94,7 +96,7 @@ export class OrdersController {
     const code = normalizeCouponCode(body.couponCode);
     if (!code) {
       const order = await this.prisma.order.create({ data: { ...base, subtotal, total: subtotal, items: { create: [item] } } });
-      return this.accepted(order);
+      return this.accepted(order, online);
     }
 
     // Coupon use is claimed and the order written in one transaction so a code
@@ -111,11 +113,13 @@ export class OrdersController {
       return tx.order.create({ data: { ...base, subtotal, discountTotal: new Prisma.Decimal(discount),
         total: new Prisma.Decimal(total), couponCode: coupon.code, items: { create: [item] } } });
     });
-    return this.accepted(order);
+    return this.accepted(order, online);
   }
 
-  private accepted(order: { id: string; status: string }) {
-    return { orderId: order.id, status: order.status, message: 'Pedido enviado à loja. O vendedor entrará em contato para combinar o pagamento e a entrega.' };
+  private accepted(order: { id: string; status: string }, onlinePayment: boolean) {
+    return { orderId: order.id, status: order.status, onlinePayment,
+      message: onlinePayment ? 'Pedido registrado. Pague com Pix para confirmar.'
+        : 'Pedido enviado à loja. O vendedor entrará em contato para combinar o pagamento e a entrega.' };
   }
 
   @Get('stores/:storeId/orders')

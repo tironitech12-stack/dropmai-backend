@@ -3,6 +3,7 @@ import { OrdersController } from './orders.controller';
 import { PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
 import { BillingService } from '../billing/billing.service';
+import { OrderPaymentsService } from './order-payments.service';
 
 describe('Manual storefront orders', () => {
   const listing = { id: 'listing_1', storeId: 'store_1', sellPrice: new Prisma.Decimal(149),
@@ -16,7 +17,7 @@ describe('Manual storefront orders', () => {
   const billing = { checkoutEnabled: jest.fn().mockReturnValue(true),
     current: jest.fn().mockResolvedValue({ hasAccess: true, subscription: { planId: 'basico' } }) };
   const controller = new OrdersController(prisma as unknown as PrismaService,
-    stores as unknown as StoresService, billing as unknown as BillingService);
+    stores as unknown as StoresService, billing as unknown as BillingService, { availableForOwner: jest.fn().mockResolvedValue(false) } as unknown as OrderPaymentsService);
 
   beforeEach(() => { jest.clearAllMocks(); billing.checkoutEnabled.mockReturnValue(true); });
 

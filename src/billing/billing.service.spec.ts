@@ -162,3 +162,20 @@ describe('BillingService webhook processing', () => {
     expect(update).not.toHaveBeenCalled();
   });
 });
+
+describe('BillingService webhook routing for order payments', () => {
+  it('handles an order payment event without touching subscriptions and marks it processed', async () => {
+    const tx = {
+      asaasWebhookEvent: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn(), update: jest.fn() },
+      orderPayment: { findUnique: jest.fn().mockResolvedValue({ id: 'op_1', orderId: 'o1', asaasPaymentId: 'pay_1', amountCents: 1000 }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      order: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      billingSubscription: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    };
+    const prisma = { $transaction: async (fn: (t: unknown) => unknown) => fn(tx), asaasWebhookEvent: { findMany: jest.fn().mockResolvedValue([]) } };
+    const service = new BillingService(prisma as unknown as PrismaService);
+    await service.process({ id: 'evt_9', event: 'PAYMENT_RECEIVED', payment: { id: 'pay_1', externalReference: 'op:op_1', value: 10 } });
+    expect(tx.order.updateMany).toHaveBeenCalledWith({ where: { id: 'o1', status: 'PENDING' }, data: { status: 'PAID' } });
+    expect(tx.billingSubscription.update).not.toHaveBeenCalled();
+    expect(tx.asaasWebhookEvent.update).toHaveBeenCalledWith({ where: { id: 'evt_9' }, data: { processedAt: expect.any(Date) } });
+  });
+});

@@ -66,6 +66,7 @@ model User {
   memberships   StoreMember[]
   marketplaceAccounts MarketplaceAccount[]
   billingSubscriptions BillingSubscription[]
+  payoutAccount PayoutAccount?
 }
 
 model BillingSubscription {
@@ -330,6 +331,7 @@ model Order {
 
   store Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
   items OrderItem[]
+  payments OrderPayment[]
 
   @@index([storeId, placedAt])
   @@index([storeId, status])
@@ -421,4 +423,45 @@ model StorePage {
 
   @@unique([storeId, slug])
   @@index([storeId, published])
+}
+
+/// Where a seller receives the money from storefront sales. Written only by the
+/// owner through the API, except `asaasWalletId`, which only the platform sets
+/// (a seller-supplied wallet would let anyone redirect other people's payments).
+model PayoutAccount {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  holderName    String
+  /// CPF or CNPJ, digits only.
+  document      String
+  pixKeyType    String // CPF | CNPJ | EMAIL | PHONE | EVP
+  pixKey        String
+  /// Asaas subaccount wallet used for split. Null = platform collects and settles manually.
+  asaasWalletId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// One online charge (Pix) for a storefront order.
+model OrderPayment {
+  id              String   @id @default(cuid())
+  orderId         String
+  method          String   @default("PIX")
+  status          String   @default("CREATING") // CREATING | PENDING | RECEIVED | EXPIRED | REFUNDED | FAILED
+  amountCents     Int
+  platformFeeCents Int     @default(0)
+  asaasPaymentId  String?  @unique
+  pixPayload      String?
+  pixQrImage      String?
+  expiresAt       DateTime?
+  splitWalletId   String?
+  paidAt          DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, status])
 }
