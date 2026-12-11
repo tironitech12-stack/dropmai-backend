@@ -5,14 +5,21 @@ Configure no Render VERCEL_API_TOKEN, VERCEL_PROJECT_ID (projeto do frontend) e,
 quando aplicável, VERCEL_TEAM_ID. Nunca use NEXT_PUBLIC para essas credenciais.
 É necessário PostgreSQL com as migrações existentes aplicadas.
 
-Em Configurações do painel, selecione a loja e cadastre o endereço sem protocolo.
-Cadastre raiz e www separadamente. Adicione o TXT _dropmai exibido no DNS
-autoritativo (GoDaddy quando os nameservers continuam nela). Clique em Verificar.
-Somente após comprovar a propriedade, o backend vincula o domínio à Vercel e
-consulta os registros A/CNAME e os desafios TXT específicos daquele projeto.
-Configure esses registros e verifique novamente. Preserve MX e TXT de e-mail.
-O domínio fica VERIFIED quando a Vercel confirma propriedade e apontamento;
-a emissão do certificado HTTPS ainda pode exigir alguns minutos.
+Abra **Painel → Lojas → sua loja → Configurar endereço** e informe o domínio
+comprado, por exemplo `minhaloja.com.br`.
+
+1. **Propriedade.** Copie o TXT `_dropmai` para o provedor que gerencia o DNS.
+   A tabela mostra o nome relativo à zona e também o nome completo.
+2. **Apontamento.** Clique em **Verificar propriedade**. O Dropmai cadastra o
+   endereço na Vercel e mostra o A da raiz ou o CNAME do subdomínio, além dos
+   desafios TXT da Vercel quando forem exigidos. Preserve os registros de e-mail.
+3. **HTTPS.** Depois de ajustar o DNS, clique em **Verificar apontamento** e
+   consulte o certificado com **Verificar HTTPS**. Quando o certificado estiver
+   disponível, o painel mostra **Abrir vitrine**.
+
+Ao reabrir a tela, o painel consulta a etapa atual. Para usar também
+`www.minhaloja.com.br`, adicione essa versão depois de concluir o endereço raiz.
+O subdomínio da loja no Dropmai fica disponível durante a configuração.
 
 O painel não compra domínios e não altera a conta GoDaddy automaticamente.
 O DNS é configurado pelo proprietário; nenhuma senha ou chave GoDaddy é coletada.
@@ -22,6 +29,7 @@ Não use uma chave da conta GoDaddy do operador para domínios de outros cliente
 
 Rotas autenticadas:
 - GET/POST /api/v1/stores/:storeId/domains
+- GET /api/v1/stores/:storeId/domains/:domainId/setup
 - POST /api/v1/stores/:storeId/domains/:domainId/verify
 
 O lookup público só resolve registros VERIFIED. Domínios não conectados retornam

@@ -2,8 +2,11 @@ import { DomainsController } from './domains.controller';
 import { PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
 import { resolveTxt } from 'dns/promises';
+import { EventEmitter } from 'events';
+import { connect } from 'tls';
 
 jest.mock('dns/promises', () => ({ resolveTxt: jest.fn() }));
+jest.mock('tls', () => ({ connect: jest.fn() }));
 
 describe('Custom domains', () => {
   const row = {
@@ -18,8 +21,10 @@ describe('Custom domains', () => {
     customDomain: {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
   };
   const controller = new DomainsController(
@@ -78,6 +83,34 @@ describe('Custom domains', () => {
     (resolveTxt as jest.Mock).mockResolvedValue([['wrong-token']]);
     const result = await controller.verify(req, 'store_1', row.id);
     expect(result.domain.verificationStatus).toBe('PENDING');
+    expect(result.phase).toBe('OWNERSHIP');
+    expect(result.records).toEqual([
+      {
+        type: 'TXT',
+        name: '_dropmai.loja.example.com',
+        host: '_dropmai.loja',
+        value: 'dropmai-site-verification=secret',
+      },
+    ]);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+  it('recovers a previously saved pending domain with no ownership token', async () => {
+    prisma.customDomain.findFirst.mockResolvedValue({
+      ...row,
+      verificationToken: null,
+    });
+    prisma.customDomain.findUniqueOrThrow.mockImplementation(() => {
+      const [{ data }] = prisma.customDomain.updateMany.mock.calls[0];
+      return Promise.resolve({ ...row, ...data });
+    });
+    (resolveTxt as jest.Mock).mockResolvedValue([]);
+
+    const result = await controller.verify(req, 'store_1', row.id);
+
+    expect(result.phase).toBe('OWNERSHIP');
+    expect(result.records[0].value).toMatch(
+      /^dropmai-site-verification=[a-f0-9]{64}$/,
+    );
     expect(global.fetch).not.toHaveBeenCalled();
   });
   it('keeps a verified hosting domain pending when DNS is misconfigured', async () => {
@@ -98,9 +131,11 @@ describe('Custom domains', () => {
       });
     const result = await controller.verify(req, 'store_1', row.id);
     expect(result.domain.verificationStatus).toBe('PENDING');
+    expect(result.phase).toBe('DNS');
     expect(result.records).toContainEqual({
       type: 'CNAME',
       name: row.domain,
+      host: 'loja',
       value: 'target.example.net',
     });
   });
@@ -117,10 +152,85 @@ describe('Custom domains', () => {
         ok: true,
         json: async () => ({ misconfigured: false }),
       });
+    const result = await controller.verify(req, 'store_1', row.id);
+    expect(result.domain.verificationStatus).toBe('VERIFIED');
+    expect(result.phase).toBe('HTTPS');
+  });
+  it('resumes DNS instructions without changing hosting or the stored domain', async () => {
+    const brazilianDomain = { ...row, domain: 'example.com.br' };
+    prisma.customDomain.findFirst.mockResolvedValue(brazilianDomain);
+    (resolveTxt as jest.Mock).mockResolvedValue([
+      ['dropmai-site-verification=secret'],
+    ]);
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          verified: true,
+          apexName: brazilianDomain.domain,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          misconfigured: false,
+          recommendedIPv4: [{ rank: 1, value: ['192.0.2.1'] }],
+        }),
+      });
+
+    const result = await controller.setup(req, 'store_1', row.id);
+
+    expect(result.phase).toBe('DNS');
+    expect(result.records).toEqual([
+      {
+        type: 'A',
+        name: brazilianDomain.domain,
+        host: '@',
+        value: '192.0.2.1',
+      },
+    ]);
+    expect(prisma.customDomain.update).not.toHaveBeenCalled();
     expect(
-      (await controller.verify(req, 'store_1', row.id)).domain
-        .verificationStatus,
-    ).toBe('VERIFIED');
+      (global.fetch as jest.Mock).mock.calls.map(
+        ([, options]) => options.method,
+      ),
+    ).toEqual(['GET', 'GET']);
+  });
+  it('reports HTTPS only after the project edge presents a valid certificate', async () => {
+    prisma.customDomain.findFirst.mockResolvedValue({
+      ...row,
+      verificationStatus: 'VERIFIED',
+    });
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ verified: true, apexName: 'example.com' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          misconfigured: false,
+          recommendedIPv4: [{ rank: 1, value: ['192.0.2.1'] }],
+        }),
+      });
+    const socket = Object.assign(new EventEmitter(), { destroy: jest.fn() });
+    (connect as jest.Mock).mockImplementationOnce(() => {
+      queueMicrotask(() => socket.emit('secureConnect'));
+      return socket;
+    });
+
+    const result = await controller.setup(req, 'store_1', row.id);
+
+    expect(result.phase).toBe('CONNECTED');
+    expect(connect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: '192.0.2.1',
+        servername: row.domain,
+        rejectUnauthorized: true,
+      }),
+    );
+    expect(socket.destroy).toHaveBeenCalled();
+    expect(prisma.customDomain.update).not.toHaveBeenCalled();
   });
   it('does not try adding a domain when hosting rejects credentials', async () => {
     (resolveTxt as jest.Mock).mockResolvedValue([

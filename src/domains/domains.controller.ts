@@ -14,7 +14,11 @@ import {
 } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { resolveTxt } from 'dns/promises';
+import { isIPv4 } from 'net';
+import { connect } from 'tls';
 import { domainToASCII } from 'url';
+import type { CustomDomain } from '@prisma/client';
+import { getDomain } from 'tldts';
 import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
@@ -30,6 +34,58 @@ type Config = {
   recommendedIPv4?: { rank: number; value: string[] }[];
   recommendedCNAME?: { rank: number; value: string }[];
 };
+
+type DnsRecord = { type: string; name: string; value: string };
+type SetupPhase = 'OWNERSHIP' | 'DNS' | 'HTTPS' | 'CONNECTED';
+
+function domainSetup(
+  domain: CustomDomain,
+  phase: SetupPhase,
+  records: DnsRecord[],
+  message: string,
+  zone = getDomain(domain.domain) ?? domain.domain,
+) {
+  return {
+    domain,
+    phase,
+    zone,
+    records: records.map((record) => {
+      const name = record.name.toLowerCase().replace(/\.$/, '');
+      return {
+        ...record,
+        host:
+          name === zone
+            ? '@'
+            : name.endsWith(`.${zone}`)
+              ? name.slice(0, -zone.length - 1)
+              : record.name,
+      };
+    }),
+    message,
+  };
+}
+
+function hasHttps(ip: string | undefined, domain: string): Promise<boolean> {
+  if (!ip || !isIPv4(ip)) return Promise.resolve(false);
+
+  // Connect to the project edge IP supplied by Vercel, not to merchant DNS.
+  return new Promise((resolve) => {
+    const socket = connect({
+      host: ip,
+      port: 443,
+      servername: domain,
+      rejectUnauthorized: true,
+      timeout: 3000,
+    });
+    const done = (ready: boolean) => {
+      socket.destroy();
+      resolve(ready);
+    };
+    socket.once('secureConnect', () => done(true));
+    socket.once('error', () => done(false));
+    socket.once('timeout', () => done(false));
+  });
+}
 
 class HostingError extends ServiceUnavailableException {
   constructor(readonly upstreamStatus: number) {
@@ -137,6 +193,19 @@ export class DomainsController {
     }
   }
 
+  @Get('stores/:storeId/domains/:domainId/setup')
+  @UseGuards(AuthGuard)
+  async setup(
+    @Req() req: { user: SessionUser },
+    @Param('storeId') storeId: string,
+    @Param('domainId') domainId: string,
+  ) {
+    return this.checkSetup(
+      await this.getDomain(req.user, storeId, domainId),
+      false,
+    );
+  }
+
   @Post('stores/:storeId/domains/:domainId/verify')
   @UseGuards(AuthGuard)
   async verify(
@@ -144,28 +213,55 @@ export class DomainsController {
     @Param('storeId') storeId: string,
     @Param('domainId') domainId: string,
   ) {
-    await this.authorize(storeId, req.user);
+    let row = await this.getDomain(req.user, storeId, domainId);
+    if (!row.verificationToken && row.verificationStatus !== 'VERIFIED') {
+      await this.prisma.customDomain.updateMany({
+        where: { id: row.id, verificationToken: null },
+        data: { verificationToken: randomBytes(32).toString('hex') },
+      });
+      row = await this.prisma.customDomain.findUniqueOrThrow({
+        where: { id: row.id },
+      });
+    }
+    return this.checkSetup(row, true);
+  }
+
+  private async getDomain(
+    user: SessionUser,
+    storeId: string,
+    domainId: string,
+  ) {
+    await this.authorize(storeId, user);
     const row = await this.prisma.customDomain.findFirst({
       where: { id: domainId, storeId },
     });
     if (!row) throw new NotFoundException('Domínio não encontrado');
+    return row;
+  }
+
+  private async checkSetup(row: CustomDomain, verify: boolean) {
     const proof = {
       type: 'TXT',
       name: `_dropmai.${row.domain}`,
       value: `dropmai-site-verification=${row.verificationToken}`,
     };
-    const txt: string[][] = await resolveTxt(proof.name).catch(
-      (): string[][] => [],
-    );
-    if (
-      !row.verificationToken ||
-      !txt.some((parts) => parts.join('') === proof.value)
-    )
-      return {
-        domain: row,
-        records: [proof],
-        message: 'Adicione o TXT na GoDaddy e aguarde a propagação.',
-      };
+    if (row.verificationStatus !== 'VERIFIED') {
+      if (!row.verificationToken)
+        return domainSetup(
+          row,
+          'OWNERSHIP',
+          [],
+          'Clique em Verificar propriedade para gerar o registro TXT.',
+        );
+      const txt = await resolveTxt(proof.name).catch((): string[][] => []);
+      if (!txt.some((parts) => parts.join('') === proof.value))
+        return domainSetup(
+          row,
+          'OWNERSHIP',
+          [proof],
+          'Adicione este registro TXT no provedor de DNS do domínio. Depois, verifique a propriedade.',
+        );
+    }
     const project = encodeURIComponent(process.env.VERCEL_PROJECT_ID || '');
     const path = `/v9/projects/${project}/domains/${encodeURIComponent(row.domain)}`;
     let hosting: Hosting;
@@ -174,13 +270,26 @@ export class DomainsController {
     } catch (error) {
       if (!(error instanceof HostingError) || error.upstreamStatus !== 404)
         throw error;
-      hosting = await this.hosting<Hosting>(
-        `/v10/projects/${project}/domains`,
-        'POST',
-        { name: row.domain },
-      );
+      if (!verify)
+        return domainSetup(
+          row,
+          'OWNERSHIP',
+          [proof],
+          'Registro TXT encontrado. Verifique a propriedade para receber o apontamento.',
+        );
+      try {
+        hosting = await this.hosting<Hosting>(
+          `/v10/projects/${project}/domains`,
+          'POST',
+          { name: row.domain },
+        );
+      } catch (error) {
+        if (!(error instanceof HostingError) || error.upstreamStatus !== 409)
+          throw error;
+        hosting = await this.hosting<Hosting>(path);
+      }
     }
-    if (!hosting.verified) {
+    if (verify && !hosting.verified) {
       try {
         hosting = await this.hosting<Hosting>(`${path}/verify`, 'POST');
       } catch (error) {
@@ -192,17 +301,16 @@ export class DomainsController {
       `/v6/domains/${encodeURIComponent(row.domain)}/config?projectIdOrName=${project}`,
     );
     const records = [
-      proof,
-      ...(hosting.verification || []).map((item) => ({
+      ...(hosting.verified ? [] : (hosting.verification ?? [])).map((item) => ({
         type: item.type,
         name: item.domain,
         value: item.value,
       })),
     ];
+    const preferredIps =
+      config.recommendedIPv4?.find((item) => item.rank === 1)?.value ?? [];
     if (row.domain === hosting.apexName) {
-      for (const value of config.recommendedIPv4?.find(
-        (item) => item.rank === 1,
-      )?.value || [])
+      for (const value of preferredIps)
         records.push({ type: 'A', name: row.domain, value });
     } else {
       const value = config.recommendedCNAME?.find(
@@ -211,29 +319,69 @@ export class DomainsController {
       if (value) records.push({ type: 'CNAME', name: row.domain, value });
     }
     const ready = hosting.verified && config.misconfigured === false;
-    const domain = await this.prisma.customDomain.update({
-      where: { id: row.id },
-      data: {
-        verificationStatus: ready ? 'VERIFIED' : 'PENDING',
-        verifiedAt: ready ? new Date() : null,
-      },
-    });
-    return {
+    const verificationStatus = ready ? 'VERIFIED' : 'PENDING';
+    const domain =
+      verify && row.verificationStatus !== verificationStatus
+        ? await this.prisma.customDomain.update({
+            where: { id: row.id },
+            data: {
+              verificationStatus,
+              verifiedAt: ready ? new Date() : null,
+            },
+          })
+        : row;
+    if (!ready || domain.verificationStatus !== 'VERIFIED')
+      return domainSetup(
+        domain,
+        'DNS',
+        records,
+        ready
+          ? 'O DNS está correto. Verifique o apontamento para ativar o domínio.'
+          : 'Configure os registros de apontamento no seu provedor de DNS e verifique novamente.',
+        hosting.apexName,
+      );
+
+    if (await hasHttps(preferredIps[0], row.domain))
+      return domainSetup(
+        domain,
+        'CONNECTED',
+        records,
+        'Domínio conectado com HTTPS.',
+        hosting.apexName,
+      );
+
+    return domainSetup(
       domain,
+      'HTTPS',
       records,
-      message: ready
-        ? 'Domínio conectado. Aguarde a emissão do HTTPS.'
-        : 'Configure os registros na GoDaddy e verifique novamente.',
-    };
+      'O DNS foi confirmado. O certificado HTTPS pode levar alguns minutos. Verifique novamente.',
+      hosting.apexName,
+    );
   }
 
   @Get('public/domains/lookup')
   async lookup(@Query('host') hostQuery = '') {
     const row = await this.prisma.customDomain.findFirst({
-      where: { domain: normalize(hostQuery), verificationStatus: 'VERIFIED',
-        store: { status: 'ACTIVE', members: { some: { role: 'OWNER', user: {
-          billingSubscriptions: { some: { status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() } } },
-        } } } } },
+      where: {
+        domain: normalize(hostQuery),
+        verificationStatus: 'VERIFIED',
+        store: {
+          status: 'ACTIVE',
+          members: {
+            some: {
+              role: 'OWNER',
+              user: {
+                billingSubscriptions: {
+                  some: {
+                    status: { in: ['ACTIVE', 'TRIAL'] },
+                    currentPeriodEnd: { gt: new Date() },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
       include: { store: true },
     });
     return {
