@@ -3,30 +3,16 @@ import { ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { resolveCorsOrigins } from './cors';
 
 // cookie-parser is CJS; Nest nodenext needs require
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const cookieParser = require('cookie-parser') as () => unknown;
 
-/** Always allow local + production Vercel front; merge with CORS_ORIGINS. */
-const DEFAULT_CORS_ORIGINS = [
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-  'https://dropmai.vercel.app',
-];
-
-function resolveCorsOrigins(): string[] {
-  const fromEnv = (process.env.CORS_ORIGINS ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return [...new Set([...DEFAULT_CORS_ORIGINS, ...fromEnv])];
-}
-
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
-  const origins = resolveCorsOrigins();
+  const origins = resolveCorsOrigins(process.env.CORS_ORIGINS);
   console.log(`CORS origins: ${origins.join(', ')}`);
 
   app.enableCors({
