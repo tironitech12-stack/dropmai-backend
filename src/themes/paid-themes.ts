@@ -126,27 +126,3 @@ export function requiredPaidThemes(
   }
   return [...needed];
 }
-
-/** The same page without the sections of one theme, wearing another theme's root look. */
-export function withoutTheme(
-  puck: unknown,
-  themeId: string,
-  fallbackId: string,
-): unknown {
-  const blocks = paidTheme(themeId)?.blocks ?? [];
-  const clean = (value: unknown): unknown => {
-    if (Array.isArray(value)) {
-      return value
-        .filter((item) => !blocks.includes(record(item).type as string))
-        .map(clean);
-    }
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [
-        key,
-        key === 'themeId' && child === themeId ? fallbackId : clean(child),
-      ]),
-    );
-  };
-  return clean(puck);
-}

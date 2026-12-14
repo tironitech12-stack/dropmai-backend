@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { requiredPaidThemes, withoutTheme } from './paid-themes';
+import { requiredPaidThemes } from './paid-themes';
 import {
   buildDefaultSettings,
   ensureAddedThemeIds,
@@ -85,30 +85,26 @@ async function takeThemeOffline(tx: Tx, storeId: string, themeId: string) {
   const store = await tx.store.findUnique({ where: { id: storeId } });
   if (!store) return;
   const current = (store.themeSettings ?? {}) as unknown as ThemeSettings;
+  const uses = (baseId: string, settings: unknown) =>
+    requiredPaidThemes(baseId, settings).includes(themeId);
+  if (!uses(store.themeId, current)) return;
+
+  // A page that uses the revoked theme goes as a whole: no editing inside it, so nothing can slip through.
   const history = Object.fromEntries(
-    Object.entries(current.history ?? {}).map(([id, page]) => [
-      id,
-      id === themeId ? page : withoutTheme(page, themeId, id),
-    ]),
+    Object.entries(current.history ?? {}).filter(
+      ([id, page]) => id === themeId || !uses(id, { puck: page }),
+    ),
   );
-  let next: ThemeSettings;
+  let next: ThemeSettings = { ...current };
   let nextThemeId = store.themeId;
   if (store.themeId === themeId) {
     nextThemeId = 'vitrine';
     next = buildDefaultSettings('vitrine', store.name, store.logoUrl);
     if (current.brand) next.brand = { ...next.brand, ...current.brand };
-    delete next.puck;
-    if (current.puck) history[themeId] = current.puck;
     next = ensureAddedThemeIds(next, 'vitrine', current.addedThemeIds ?? []);
-  } else if (requiredPaidThemes(store.themeId, current).includes(themeId)) {
-    // Its sections or page look were mixed into another theme: take out just those.
-    next = {
-      ...current,
-      puck: withoutTheme(current.puck, themeId, store.themeId),
-    };
-  } else {
-    return;
+    if (current.puck) history[themeId] = current.puck;
   }
+  delete next.puck;
   next.history = history;
   await tx.store.update({
     where: { id: storeId },
