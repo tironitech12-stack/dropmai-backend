@@ -111,20 +111,42 @@ export function requiredPaidThemes(
     ...list(puck.content),
     ...Object.values(record(puck.zones)).flatMap(list),
   ];
-  // Slots keep their children inside the props of the parent block.
-  const walk = (value: unknown, depth: number) => {
-    if (depth > 8) return;
-    if (Array.isArray(value))
-      return value.forEach((item) => walk(item, depth + 1));
-    const node = record(value);
-    if (typeof node.type === 'string') {
-      const owner = PAID_THEMES.find((t) =>
-        t.blocks.includes(node.type as string),
-      );
+  // Slots keep their children inside the props of the parent block. No depth limit:
+  // stopping early would let a deeply nested section through.
+  const queue: unknown[] = [...blocks];
+  while (queue.length) {
+    const value = queue.pop();
+    if (!value || typeof value !== 'object') continue;
+    const type = record(value).type;
+    if (typeof type === 'string') {
+      const owner = PAID_THEMES.find((t) => t.blocks.includes(type));
       if (owner) needed.add(owner.id);
     }
-    Object.values(node).forEach((child) => walk(child, depth + 1));
-  };
-  walk(blocks, 0);
+    for (const child of Object.values(value)) queue.push(child);
+  }
   return [...needed];
+}
+
+/** The same page without the sections of one theme, wearing another theme's root look. */
+export function withoutTheme(
+  puck: unknown,
+  themeId: string,
+  fallbackId: string,
+): unknown {
+  const blocks = paidTheme(themeId)?.blocks ?? [];
+  const clean = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value
+        .filter((item) => !blocks.includes(record(item).type as string))
+        .map(clean);
+    }
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [
+        key,
+        key === 'themeId' && child === themeId ? fallbackId : clean(child),
+      ]),
+    );
+  };
+  return clean(puck);
 }

@@ -1,6 +1,7 @@
 import { BillingService } from '../billing/billing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StoresService } from '../stores/stores.service';
+import { requiredPaidThemes } from './paid-themes';
 import { applyThemePurchaseEvent } from './theme-purchase.events';
 
 const user = { id: 'user_1', email: 'seller@example.com', name: 'Seller' };
@@ -153,6 +154,26 @@ describe('theme purchase events', () => {
         data: expect.objectContaining({ themeId: 'vitrine' }),
       }),
     );
+  });
+});
+
+describe('refund of a theme mixed into another one', () => {
+  it('removes its sections and page look, keeping the licensed base theme', async () => {
+    const themeSettings = {
+      brand: { name: 'Loja' },
+      puck: { root: { props: { themeId: 'quilate' } }, content: [{ type: 'AsDrop', props: {} }, { type: 'QlRing', props: {} }], zones: { a: [{ type: 'QlHero' }] } },
+      history: { minimal: { content: [{ type: 'QlIndex' }, { type: 'HeroBanner' }] } },
+    };
+    const t = {
+      themePurchase: { findFirst: jest.fn().mockResolvedValue({ id: 'tp_1', storeId: 'store_1', themeId: 'quilate', amountCents: 34900, status: 'PAID' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      store: { findUnique: jest.fn().mockResolvedValue({ id: 'store_1', name: 'Loja', logoUrl: null, themeId: 'asfalto', themeSettings }), update: jest.fn() },
+    };
+    await applyThemePurchaseEvent(t as never, { id: 'e', event: 'PAYMENT_CHARGEBACK_REQUESTED', payment: { externalReference: 'tp_1' } });
+    const { data } = t.store.update.mock.calls[0][0];
+    expect(data.themeId).toBe('asfalto');
+    expect(requiredPaidThemes(data.themeId, data.themeSettings)).toEqual(['asfalto']);
+    expect(data.themeSettings.puck.content).toEqual([{ type: 'AsDrop', props: {} }]);
+    expect(data.themeSettings.history.minimal.content).toEqual([{ type: 'HeroBanner' }]);
   });
 });
 

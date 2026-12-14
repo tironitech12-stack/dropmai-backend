@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { requiredPaidThemes, withoutTheme } from './paid-themes';
 import {
   buildDefaultSettings,
   ensureAddedThemeIds,
@@ -82,30 +83,38 @@ export async function applyThemePurchaseEvent(
 /** Only the look changes: products, orders, customers and domain are not touched. */
 async function takeThemeOffline(tx: Tx, storeId: string, themeId: string) {
   const store = await tx.store.findUnique({ where: { id: storeId } });
-  if (!store || store.themeId !== themeId) return;
-  const current = (store.themeSettings ?? {}) as unknown as ThemeSettings & {
-    history?: Record<string, unknown>;
-  };
-  const next = buildDefaultSettings(
-    'vitrine',
-    store.name,
-    store.logoUrl,
-  ) as ThemeSettings & { history?: Record<string, unknown> };
-  if (current.brand) next.brand = { ...next.brand, ...current.brand };
-  delete next.puck;
-  next.history = {
-    ...current.history,
-    ...(current.puck ? { [themeId]: current.puck } : {}),
-  };
+  if (!store) return;
+  const current = (store.themeSettings ?? {}) as unknown as ThemeSettings;
+  const history = Object.fromEntries(
+    Object.entries(current.history ?? {}).map(([id, page]) => [
+      id,
+      id === themeId ? page : withoutTheme(page, themeId, id),
+    ]),
+  );
+  let next: ThemeSettings;
+  let nextThemeId = store.themeId;
+  if (store.themeId === themeId) {
+    nextThemeId = 'vitrine';
+    next = buildDefaultSettings('vitrine', store.name, store.logoUrl);
+    if (current.brand) next.brand = { ...next.brand, ...current.brand };
+    delete next.puck;
+    if (current.puck) history[themeId] = current.puck;
+    next = ensureAddedThemeIds(next, 'vitrine', current.addedThemeIds ?? []);
+  } else if (requiredPaidThemes(store.themeId, current).includes(themeId)) {
+    // Its sections or page look were mixed into another theme: take out just those.
+    next = {
+      ...current,
+      puck: withoutTheme(current.puck, themeId, store.themeId),
+    };
+  } else {
+    return;
+  }
+  next.history = history;
   await tx.store.update({
     where: { id: storeId },
     data: {
-      themeId: 'vitrine',
-      themeSettings: ensureAddedThemeIds(
-        next,
-        'vitrine',
-        current.addedThemeIds ?? [],
-      ) as unknown as Prisma.InputJsonValue,
+      themeId: nextThemeId,
+      themeSettings: next as unknown as Prisma.InputJsonValue,
     },
   });
 }

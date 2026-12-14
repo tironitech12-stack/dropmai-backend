@@ -46,3 +46,11 @@ describe('theme history', () => {
     ).toEqual(stored.history);
   });
 });
+
+describe('deeply nested sections', () => {
+  it('are still found, however deep they are hidden', () => {
+    let node: unknown = { type: 'QlRing', props: {} };
+    for (let i = 0; i < 40; i++) node = { type: 'Columns', props: { slot: [node] } };
+    expect(requiredPaidThemes('vitrine', { puck: { content: [node] } })).toEqual(['quilate']);
+  });
+});
