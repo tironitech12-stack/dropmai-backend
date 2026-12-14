@@ -1,3 +1,4 @@
+import { PAID_THEMES } from './paid-themes';
 export type ThemeSectionType =
   | 'announcement'
   | 'hero'
@@ -36,13 +37,17 @@ export type ThemeSettings = {
   addedThemeIds?: string[];
   /** Puck visual editor page JSON */
   puck?: unknown;
+  /** Page kept from each theme used before, keyed by theme id. */
+  history?: Record<string, unknown>;
 };
 
 export type ThemeDefinition = {
   id: string;
   name: string;
   tagline: string;
-  free: true;
+  free: boolean;
+  /** Only on paid themes. */
+  priceCents?: number;
   previewAccent: string;
   previewAccent2?: string;
   defaultSettings: ThemeSettings;
@@ -1463,6 +1468,8 @@ export function mergeThemeSettings(
   if ('puck' in p) {
     next.puck = (p as ThemeSettings).puck;
   }
+  // Pages of themes used before; the service decides who may write it.
+  if (p.history) next.history = p.history;
   if (Array.isArray(p.addedThemeIds)) {
     const ids = p.addedThemeIds
       .map((id) => String(id || '').trim())
@@ -1488,4 +1495,25 @@ export function ensureAddedThemeIds(
     .filter(Boolean);
   next.addedThemeIds = [...new Set(ids)];
   return next;
+}
+
+
+// Paid signature themes: the page itself is drawn by their own sections in the storefront.
+for (const paid of PAID_THEMES) {
+  THEME_NICHES[paid.id] = paid.niche;
+  THEME_CATALOG.push({
+    id: paid.id,
+    name: paid.name,
+    tagline: paid.tagline,
+    free: false,
+    priceCents: paid.priceCents,
+    previewAccent: paid.colors.primary,
+    previewAccent2: paid.colors.secondary,
+    defaultSettings: {
+      brand: { name: '', logoUrl: null, tagline: paid.niche },
+      colors: paid.colors,
+      typography: { heading: 'Georgia, serif', body: 'system-ui, sans-serif' },
+      home: { sections: baseSections({ heroTitle: paid.name, heroSubtitle: paid.tagline }) },
+    },
+  });
 }

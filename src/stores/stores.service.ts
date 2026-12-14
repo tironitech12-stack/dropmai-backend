@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import type { SessionUser } from '../auth/auth.types';
@@ -12,6 +12,7 @@ import {
   mergeThemeSettings,
   type ThemeSettings,
 } from '../themes/theme-catalog';
+import { paidTheme, requiredPaidThemes } from '../themes/paid-themes';
 
 export type StoreSummary = {
   id: string;
@@ -26,6 +27,8 @@ export type StoreSummary = {
 };
 
 type MemoryStore = StoreSummary & { ownerId: string };
+/** Pages kept from themes used before, keyed by theme id. */
+type WithHistory = ThemeSettings & { history?: Record<string, unknown> };
 
 @Injectable()
 export class StoresService {
@@ -127,6 +130,7 @@ export class StoresService {
       name: t.name,
       tagline: t.tagline,
       free: t.free,
+      priceCents: t.priceCents ?? 0,
       previewAccent: t.previewAccent,
       previewAccent2: t.previewAccent2 ?? t.previewAccent,
       niche: THEME_NICHES[t.id] ?? 'Geral',
@@ -265,7 +269,9 @@ export class StoresService {
     if (!owner || !(await this.prisma.billingSubscription.findFirst({ where: {
       userId: owner.userId, status: { in: ['ACTIVE', 'TRIAL'] }, currentPeriodEnd: { gt: new Date() },
     } }))) return null;
-    return this.toSummary(store);
+    const summary = this.toSummary(store);
+    delete (summary.themeSettings as WithHistory).history;
+    return summary;
   }
 
   async applyTheme(
@@ -279,7 +285,8 @@ export class StoresService {
     if (!isKnownThemeId(themeId)) {
       throw new BadRequestException('Tema inválido');
     }
-    getThemeDefinition(themeId);
+    const history = { ...(store.themeSettings as WithHistory).history };
+    if (themeId !== store.themeId && store.themeSettings.puck) history[store.themeId] = store.themeSettings.puck;
 
     const nextDefaults = buildDefaultSettings(themeId, store.name, store.logoUrl);
     // Drop previous Puck layout so the new theme defaults take over.
@@ -294,7 +301,12 @@ export class StoresService {
       themeId,
       store.themeSettings.addedThemeIds ?? [],
     );
+    // Going back to a theme brings back the page the seller had built on it.
+    const saved = themeId === store.themeId ? undefined : history[themeId];
+    if (saved) themeSettings.puck = saved;
+    (themeSettings as WithHistory).history = history;
 
+    await this.assertLicensed(storeId, themeId, themeSettings);
     return this.persistTheme(storeId, user, themeId, themeSettings);
   }
 
@@ -331,7 +343,61 @@ export class StoresService {
       store.themeSettings.addedThemeIds ?? [],
     );
 
+    // The history is written only by the server.
+    (withLibrary as WithHistory).history = (store.themeSettings as WithHistory).history;
+    await this.assertLicensed(storeId, themeId, withLibrary);
     return this.persistTheme(storeId, user, themeId, withLibrary);
+  }
+
+  private async ownedThemeIds(storeId: string): Promise<string[]> {
+    if (!isDatabaseConfigured()) return [];
+    const rows = await this.prisma.themePurchase.findMany({ where: { storeId, status: 'PAID' }, select: { themeId: true } });
+    return rows.map((row) => row.themeId);
+  }
+
+  /** Nothing from a paid theme goes online without a paid licence of this store. */
+  private async assertLicensed(storeId: string, themeId: string, settings: unknown) {
+    const needed = requiredPaidThemes(themeId, settings);
+    if (!needed.length) return;
+    const owned = await this.ownedThemeIds(storeId);
+    const missing = needed.find((id) => !owned.includes(id));
+    if (missing) throw new ForbiddenException(`Compre o tema ${paidTheme(missing)!.name} para publicá-lo nesta loja`);
+  }
+
+  /** Licences and unpublished draft of a store, for the theme shop. */
+  async themeLibrary(storeId: string, user: SessionUser) {
+    if (!(await this.getById(storeId, user))) throw new BadRequestException('Loja não encontrada');
+    if (!isDatabaseConfigured()) return { owned: [], pending: [], draft: null };
+    const [rows, store] = await Promise.all([
+      this.prisma.themePurchase.findMany({ where: { storeId, status: { in: ['PAID', 'PENDING'] } }, select: { themeId: true, status: true, createdAt: true } }),
+      this.prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { themeDraft: true } }),
+    ]);
+    const hourAgo = Date.now() - 60 * 60 * 1000;
+    return {
+      owned: rows.filter((r) => r.status === 'PAID').map((r) => r.themeId),
+      pending: rows.filter((r) => r.status === 'PENDING' && r.createdAt.getTime() > hourAgo).map((r) => r.themeId),
+      draft: store.themeDraft,
+    };
+  }
+
+  /** A draft never reaches the public store, so it needs no licence: try before buying. */
+  async saveThemeDraft(storeId: string, user: SessionUser, themeId: string, themeSettings: unknown) {
+    if (!(await this.getById(storeId, user))) throw new BadRequestException('Loja não encontrada');
+    if (!isKnownThemeId(themeId)) throw new BadRequestException('Tema inválido');
+    if (!themeSettings || typeof themeSettings !== 'object') throw new BadRequestException('Rascunho vazio');
+    const draft = { themeId, themeSettings, updatedAt: new Date().toISOString() };
+    if (isDatabaseConfigured()) {
+      await this.prisma.store.update({ where: { id: storeId }, data: { themeDraft: draft as unknown as Prisma.InputJsonValue } });
+    }
+    return { draft };
+  }
+
+  async discardThemeDraft(storeId: string, user: SessionUser) {
+    if (!(await this.getById(storeId, user))) throw new BadRequestException('Loja não encontrada');
+    if (isDatabaseConfigured()) {
+      await this.prisma.store.update({ where: { id: storeId }, data: { themeDraft: Prisma.DbNull } });
+    }
+    return { draft: null };
   }
 
   private async persistTheme(

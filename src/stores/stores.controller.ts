@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   UseGuards,
@@ -14,10 +16,14 @@ import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
 import type { ThemeSettings } from '../themes/theme-catalog';
 import { StoresService } from './stores.service';
+import { BillingService } from '../billing/billing.service';
 
 @Controller('api/v1')
 export class StoresController {
-  constructor(private readonly stores: StoresService) {}
+  constructor(
+    private readonly stores: StoresService,
+    private readonly billing: BillingService,
+  ) {}
 
   @Get('store-names/availability')
   checkName(@Query('slug') slug = '') {
@@ -96,6 +102,35 @@ export class StoresController {
       logoUrl: body.logoUrl,
     });
     return { store };
+  }
+
+  @Get('stores/:storeId/themes')
+  @UseGuards(AuthGuard)
+  async themeLibrary(@Req() req: { user: SessionUser }, @Param('storeId') storeId: string) {
+    const library = await this.stores.themeLibrary(storeId, req.user);
+    return { ...library, checkoutEnabled: this.billing.checkoutEnabled() };
+  }
+
+  @Post('stores/:storeId/themes/:themeId/checkout')
+  @UseGuards(AuthGuard)
+  buyTheme(@Req() req: { user: SessionUser }, @Param('storeId') storeId: string, @Param('themeId') themeId: string) {
+    return this.billing.themeCheckout(req.user.id, storeId, themeId);
+  }
+
+  @Put('stores/:storeId/theme/draft')
+  @UseGuards(AuthGuard)
+  saveDraft(
+    @Req() req: { user: SessionUser },
+    @Param('storeId') storeId: string,
+    @Body() body: { themeId?: string; themeSettings?: unknown },
+  ) {
+    return this.stores.saveThemeDraft(storeId, req.user, String(body?.themeId || ''), body?.themeSettings);
+  }
+
+  @Delete('stores/:storeId/theme/draft')
+  @UseGuards(AuthGuard)
+  discardDraft(@Req() req: { user: SessionUser }, @Param('storeId') storeId: string) {
+    return this.stores.discardThemeDraft(storeId, req.user);
   }
 
   /** Public storefront lookup by slug */

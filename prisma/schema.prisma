@@ -91,6 +91,24 @@ model BillingSubscription {
   @@index([userId, status])
 }
 
+/// Licence of a paid theme for one store. Only the Asaas webhook moves it to PAID.
+model ThemePurchase {
+  id          String    @id @default(cuid())
+  userId      String
+  storeId     String
+  themeId     String
+  amountCents Int
+  status      String    @default("PENDING")
+  checkoutId  String?   @unique
+  paidAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, themeId, status])
+}
+
 model AsaasWebhookEvent {
   id         String   @id
   event      String
@@ -128,6 +146,8 @@ model Store {
   themeId       String      @default("vitrine")
   /// Published branding + home sections JSON
   themeSettings Json?
+  themeDraft    Json?
+  themePurchases ThemePurchase[]
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 

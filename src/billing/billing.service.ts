@@ -3,6 +3,8 @@ import { isDatabaseConfigured, PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { PLANS } from './plans';
 import { applyOrderPaymentEvent } from '../orders/order-payments.events';
+import { paidTheme } from '../themes/paid-themes';
+import { applyThemePurchaseEvent } from '../themes/theme-purchase.events';
 
 type AsaasCheckout = { id?: string; link?: string };
 type EventBody = Record<string, unknown> & { id: string; event: string };
@@ -157,6 +159,57 @@ export class BillingService {
     return { url: result.link || `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(result.id)}` };
   }
 
+  /** One-off licence of a paid theme for one store, on the same Asaas Checkout as the plans. */
+  async themeCheckout(userId: string, storeId: string, themeId: string) {
+    const theme = paidTheme(themeId);
+    if (!theme) throw new BadRequestException('Este tema é gratuito ou não existe');
+    const store = await this.prisma.store.findFirst({ where: { id: storeId, members: { some: { userId } } } });
+    if (!store) throw new BadRequestException('Loja não encontrada');
+    const owned = await this.prisma.themePurchase.findFirst({ where: { storeId, themeId, status: 'PAID' } });
+    if (owned) throw new ConflictException('Este tema já é seu nesta loja');
+    if (!this.checkoutEnabled()) throw new ServiceUnavailableException('Checkout ainda não habilitado');
+
+    const pending = await this.prisma.themePurchase.findFirst({
+      where: { storeId, themeId, status: 'PENDING' }, orderBy: { createdAt: 'desc' },
+    });
+    if (pending) {
+      const fresh = pending.createdAt.getTime() + 60 * 60 * 1000 > Date.now();
+      if (fresh && pending.checkoutId && pending.amountCents === theme.priceCents) {
+        return { url: `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(pending.checkoutId)}` };
+      }
+      if (fresh && !pending.checkoutId) throw new ConflictException('Checkout em preparação. Tente novamente em instantes');
+      await this.prisma.themePurchase.update({ where: { id: pending.id }, data: { status: 'FAILED' } });
+    }
+
+    const row = await this.prisma.themePurchase.create({
+      data: { userId, storeId, themeId, amountCents: theme.priceCents },
+    });
+    const frontend = process.env.FRONTEND_URL!.replace(/\/$/, '');
+    const back = `${frontend}/painel/temas?tema=${theme.id}&checkout=`;
+    let result: AsaasCheckout;
+    try {
+      const response = await fetch(`${process.env.ASAAS_BASE_URL!.replace(/\/$/, '')}/checkouts`, {
+        method: 'POST',
+        headers: { access_token: process.env.ASAAS_API_KEY!.trim(), 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'Dropmai/1.0' },
+        body: JSON.stringify({
+          billingTypes: ['PIX', 'CREDIT_CARD'], chargeTypes: ['DETACHED'],
+          minutesToExpire: 60, externalReference: row.id,
+          callback: { successUrl: `${back}concluido`, cancelUrl: `${back}cancelado`, expiredUrl: `${back}expirado` },
+          items: [{ name: `Tema ${theme.name}`, description: 'Licença para uma loja, pagamento único', quantity: 1, value: theme.priceCents / 100 }],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      result = await response.json().catch(() => ({})) as AsaasCheckout;
+      if (!response.ok || !result.id) throw new Error(`HTTP ${response.status}`);
+    } catch {
+      await this.prisma.themePurchase.update({ where: { id: row.id }, data: { status: 'FAILED' } });
+      throw new ServiceUnavailableException('O Asaas não abriu o checkout. Tente novamente');
+    }
+    await this.prisma.themePurchase.update({ where: { id: row.id }, data: { checkoutId: result.id } });
+    await this.retryPendingEvents();
+    return { url: result.link || `https://asaas.com/checkoutSession/show?id=${encodeURIComponent(result.id!)}` };
+  }
+
   async requestCancellation(userId: string) {
     const row = await this.prisma.billingSubscription.findFirst({
       where: { userId, status: 'ACTIVE' }, orderBy: { createdAt: 'desc' },
@@ -204,6 +257,10 @@ export class BillingService {
       });
       // Storefront order payments share this webhook URL; they carry our own reference.
       if (await applyOrderPaymentEvent(tx, event)) {
+        await tx.asaasWebhookEvent.update({ where: { id: event.id }, data: { processedAt: new Date() } });
+        return;
+      }
+      if (await applyThemePurchaseEvent(tx, event)) {
         await tx.asaasWebhookEvent.update({ where: { id: event.id }, data: { processedAt: new Date() } });
         return;
       }

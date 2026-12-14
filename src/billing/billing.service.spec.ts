@@ -108,6 +108,7 @@ describe('BillingService test access', () => {
 describe('BillingService webhook processing', () => {
   const update = jest.fn().mockResolvedValue({});
   const tx = {
+    themePurchase: { findFirst: jest.fn().mockResolvedValue(null) },
     asaasWebhookEvent: {
       findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest.fn().mockResolvedValue({}),
