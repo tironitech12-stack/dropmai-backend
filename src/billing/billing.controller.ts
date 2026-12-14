@@ -4,6 +4,8 @@ import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
 import { BillingService } from './billing.service';
 import { PLANS } from './plans';
+import { gatewayPixCostCents, PLAN_FEES } from './fees';
+import { holdDays } from '../payouts/balance';
 
 @Controller('api/v1/billing')
 export class BillingController {
@@ -12,7 +14,8 @@ export class BillingController {
   @Get('plans')
   plans() {
     return { currency: 'BRL', interval: 'MONTHLY', termMonths: 12,
-      checkoutEnabled: this.billing.checkoutEnabled(), plans: PLANS };
+      checkoutEnabled: this.billing.checkoutEnabled(), holdDays: holdDays(), minSaleFeeCents: gatewayPixCostCents() + 10,
+      plans: PLANS.map((plan) => ({ ...plan, saleFee: PLAN_FEES[plan.id] })) };
   }
 
   @Post('checkout')

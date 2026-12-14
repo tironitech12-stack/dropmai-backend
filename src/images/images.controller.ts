@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, HttpException, NotFoundException, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Delete, Get, HttpException, NotFoundException, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import type { SessionUser } from '../auth/auth.types';
@@ -36,6 +36,26 @@ export class ImagesController {
       throw new BadRequestException(`Limite de ${MAX_IMAGES_PER_STORE} fotos por loja atingido.`);
     const image = await this.prisma.storeImage.create({ data: { storeId, mime, size: data.length, data: new Uint8Array(data) }, select: { id: true } });
     return { id: image.id, url: `/api/v1/public/images/${image.id}` };
+  }
+
+  /** "Minhas fotos": what this store has already uploaded, newest first (without the bytes). */
+  @Get('stores/:storeId/images')
+  @UseGuards(AuthGuard)
+  async list(@Param('storeId') storeId: string, @Req() req: { user: SessionUser }) {
+    if (!(await this.stores.getById(storeId, req.user))) throw new NotFoundException('Loja não encontrada');
+    const images = await this.prisma.storeImage.findMany({
+      where: { storeId }, select: { id: true, size: true, createdAt: true }, orderBy: { createdAt: 'desc' },
+    });
+    return { max: MAX_IMAGES_PER_STORE, images: images.map((i) => ({ ...i, url: `/api/v1/public/images/${i.id}` })) };
+  }
+
+  @Delete('stores/:storeId/images/:id')
+  @UseGuards(AuthGuard)
+  async remove(@Param('storeId') storeId: string, @Param('id') id: string, @Req() req: { user: SessionUser }) {
+    if (!(await this.stores.getById(storeId, req.user))) throw new NotFoundException('Loja não encontrada');
+    const removed = await this.prisma.storeImage.deleteMany({ where: { id, storeId } });
+    if (!removed.count) throw new NotFoundException('Imagem não encontrada');
+    return { ok: true };
   }
 
   @Get('public/images/:id')
