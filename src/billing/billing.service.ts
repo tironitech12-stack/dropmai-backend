@@ -72,7 +72,7 @@ export class BillingService {
     if (!isDatabaseConfigured()) return;
     const current = await this.current(userId);
     if (!current.hasAccess || !current.subscription) {
-      throw new ConflictException('Assine um plano para conectar produtos');
+      throw new ConflictException('É necessário publicar a loja para cadastrar e publicar os produtos');
     }
     const plan = PLANS.find((item) => item.id === current.subscription?.planId);
     if (!plan) throw new ConflictException('Plano inválido');

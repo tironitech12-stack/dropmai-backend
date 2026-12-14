@@ -180,3 +180,20 @@ describe('BillingService webhook routing for order payments', () => {
     expect(tx.asaasWebhookEvent.update).toHaveBeenCalledWith({ where: { id: 'evt_9' }, data: { processedAt: expect.any(Date) } });
   });
 });
+
+describe('connecting a product without an active plan', () => {
+  it('tells the seller to publish the store first', async () => {
+    const service = new BillingService({} as never);
+    jest.spyOn(service, 'current').mockResolvedValue({ subscription: null, hasAccess: false } as never);
+    const previous = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = 'postgresql://test';
+    try {
+      await expect(service.assertCanConnectProduct('user_1')).rejects.toThrow(
+        'É necessário publicar a loja para cadastrar e publicar os produtos',
+      );
+    } finally {
+      if (previous === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous;
+    }
+  });
+});
