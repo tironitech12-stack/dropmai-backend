@@ -86,6 +86,74 @@ export const PAID_THEMES: PaidTheme[] = [
       muted: '#6a5a7d',
     },
   },
+  {
+    id: 'morada',
+    name: 'Morada',
+    niche: 'Casa e decoração',
+    priceCents: 24900,
+    tagline:
+      'A casa em planta baixa: cada cômodo abre uma categoria, e a luz da foto segue a hora.',
+    blocks: ['MoHero', 'MoPlan', 'MoShelf', 'MoFooter'],
+    colors: {
+      primary: '#1f2a44',
+      secondary: '#b98b1e',
+      background: '#d9ddd3',
+      surface: '#e7eae2',
+      text: '#1b2033',
+      muted: '#50586a',
+    },
+  },
+  {
+    id: 'solo',
+    name: 'Solo',
+    niche: 'Produto único',
+    priceCents: 19900,
+    tagline:
+      'Uma loja para um produto: ficha em desenho técnico, passo a passo e botão de compra que acompanha.',
+    blocks: ['SoHero', 'SoAnatomy', 'SoUse', 'SoFaq', 'SoFooter'],
+    colors: {
+      primary: '#14110f',
+      secondary: '#d91a11',
+      background: '#f3f1ee',
+      surface: '#ffffff',
+      text: '#14110f',
+      muted: '#5f5a55',
+    },
+  },
+  {
+    id: 'armazem',
+    name: 'Armazém',
+    niche: 'Catálogo grande',
+    priceCents: 34900,
+    tagline:
+      'Busca em primeiro lugar, seções, preço máximo e visão em lista para milhares de itens.',
+    blocks: ['ArCatalog', 'ArFooter'],
+    colors: {
+      primary: '#10151c',
+      secondary: '#ffd23f',
+      background: '#eceeef',
+      surface: '#ffffff',
+      text: '#10151c',
+      muted: '#55606b',
+    },
+  },
+  {
+    id: 'feira',
+    name: 'Feira',
+    niche: 'Loja generalista',
+    priceCents: 19900,
+    tagline:
+      'Barracas por categoria, toldo listrado e plaquinhas de preço para quem vende de tudo.',
+    blocks: ['FeHero', 'FeStalls', 'FeFooter'],
+    colors: {
+      primary: '#0f6b3e',
+      secondary: '#ff5c8a',
+      background: '#fff6c9',
+      surface: '#ffffff',
+      text: '#14301f',
+      muted: '#4d6455',
+    },
+  },
 ];
 
 export const paidTheme = (id: string) => PAID_THEMES.find((t) => t.id === id);

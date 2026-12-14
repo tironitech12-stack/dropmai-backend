@@ -1,4 +1,4 @@
-import { requiredPaidThemes } from './paid-themes';
+import { paidTheme, requiredPaidThemes } from './paid-themes';
 import { buildDefaultSettings, mergeThemeSettings } from './theme-catalog';
 
 describe('requiredPaidThemes', () => {
@@ -50,7 +50,27 @@ describe('theme history', () => {
 describe('deeply nested sections', () => {
   it('are still found, however deep they are hidden', () => {
     let node: unknown = { type: 'QlRing', props: {} };
-    for (let i = 0; i < 40; i++) node = { type: 'Columns', props: { slot: [node] } };
-    expect(requiredPaidThemes('vitrine', { puck: { content: [node] } })).toEqual(['quilate']);
+    for (let i = 0; i < 40; i++)
+      node = { type: 'Columns', props: { slot: [node] } };
+    expect(
+      requiredPaidThemes('vitrine', { puck: { content: [node] } }),
+    ).toEqual(['quilate']);
   });
+});
+
+describe('the second set of signature themes', () => {
+  it.each([
+    ['morada', 'MoPlan', 24900],
+    ['solo', 'SoHero', 19900],
+    ['armazem', 'ArCatalog', 34900],
+    ['feira', 'FeStalls', 19900],
+  ])(
+    '%s is paid, also when only its section is used',
+    (id, block, priceCents) => {
+      expect(paidTheme(id)?.priceCents).toBe(priceCents);
+      expect(
+        requiredPaidThemes('vitrine', { puck: { content: [{ type: block }] } }),
+      ).toEqual([id]);
+    },
+  );
 });
