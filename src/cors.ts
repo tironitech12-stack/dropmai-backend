@@ -14,3 +14,21 @@ export function resolveCorsOrigins(extra: string | undefined): string[] {
     .filter(Boolean);
   return [...new Set([...DEFAULT_CORS_ORIGINS, ...fromEnv])];
 }
+
+/**
+ * Where to hand the Google session back: the origin the login started on, but
+ * only when it is an allowed https front. Anything else goes to FRONTEND_URL.
+ */
+export function resolveBridgeOrigin(
+  returnTo: string,
+  frontend: string,
+  allowed: string[],
+): string {
+  try {
+    const { origin, protocol } = new URL(returnTo);
+    if (protocol === 'https:' && allowed.includes(origin)) return origin;
+  } catch {
+    /* not an absolute URL */
+  }
+  return frontend;
+}

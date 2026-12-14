@@ -10,6 +10,7 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { resolveBridgeOrigin, resolveCorsOrigins } from '../cors';
 import { SESSION_COOKIE } from './auth.types';
 import { AuthService } from './auth.service';
 import {
@@ -210,10 +211,15 @@ export class AuthController {
     } catch {
       /* ignore bad state */
     }
+    const front = resolveBridgeOrigin(
+      returnTo,
+      frontend,
+      resolveCorsOrigins(process.env.CORS_ORIGINS),
+    );
 
     if (error || !code) {
       return res.redirect(
-        `${frontend}/entrar?error=${encodeURIComponent(error || 'google_denied')}`,
+        `${front}/entrar?error=${encodeURIComponent(error || 'google_denied')}`,
       );
     }
 
@@ -221,7 +227,7 @@ export class AuthController {
       const user = await this.auth.loginWithGoogleCode(code);
       const session = setSessionCookie(res, user);
       // Bridge via URL hash so the session token is not sent to frontend logs/Referer.
-      const bridge = new URL(`${frontend}/auth/callback`);
+      const bridge = new URL(`${front}/auth/callback`);
       bridge.hash = new URLSearchParams({
         session,
         returnTo,
@@ -229,7 +235,7 @@ export class AuthController {
       return res.redirect(bridge.toString());
     } catch {
       return res.redirect(
-        `${frontend}/entrar?error=${encodeURIComponent('google_failed')}`,
+        `${front}/entrar?error=${encodeURIComponent('google_failed')}`,
       );
     }
   }
