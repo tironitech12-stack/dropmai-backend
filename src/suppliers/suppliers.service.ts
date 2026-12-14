@@ -160,6 +160,7 @@ export class SuppliersService implements OnModuleInit {
   }
 
   private readonly liveLoadDeadlineMs = 45_000;
+  private readonly photoWaitMs = 1_200;
   private lastSyncAt = 0;
 
   private async fetchLiveCatalog(forceMock?: boolean) {
@@ -468,15 +469,26 @@ export class SuppliersService implements OnModuleInit {
           !(p.imageUrl && p.imageUrl.includes('arquivos.mercos.com')),
       );
       if (need.length) {
-        try {
-          const resolved = await resolveStorefrontImageUrls(
-            need.map(hintFor),
-            { concurrency: 12, mode: 'fast', deadlineMs: 6_000 },
-          );
-          windowItems = applyResolved(windowItems, resolved);
-        } catch (err) {
-          console.warn('[suppliers] page B2B image resolve failed', err);
-        }
+        // Never hold the list for the photos: wait briefly, the rest finishes in
+        // background and each card asks the image proxy for its own picture.
+        const lookup = resolveStorefrontImageUrls(need.map(hintFor), {
+          concurrency: 12,
+          mode: 'fast',
+        }).catch((err) =>
+          console.warn('[suppliers] page B2B image resolve failed', err),
+        );
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          lookup,
+          new Promise<void>((done) => {
+            timer = setTimeout(done, this.photoWaitMs);
+          }),
+        ]);
+        clearTimeout(timer);
+        windowItems = applyResolved(
+          windowItems,
+          applyCachedStorefrontImages(need.map(hintFor)),
+        );
       }
 
       // Warm the next slice in background for faster page flips.
@@ -499,53 +511,6 @@ export class SuppliersService implements OnModuleInit {
       ...windowItems.filter((p) => !withCdnNow(p)),
     ];
     let pageItems = photoFirst.slice(0, pageSize);
-
-    // If still short on CDN cards, keep scanning further (bounded, short deadline).
-    if (
-      mode !== 'mock' &&
-      pageItems.filter(withCdnNow).length < Math.min(pageSize, 12)
-    ) {
-      const extra = products.slice(start + pageSize * 3, start + pageSize * 6);
-      if (extra.length) {
-        try {
-          const warmExtra = applyCachedStorefrontImages(
-            extra.filter((p) => !isPreCadastroTitle(p.title)).map(hintFor),
-          );
-          let enriched = applyResolved(extra, warmExtra).filter(withCdnNow);
-          const stillNeed = extra.filter(
-            (p) =>
-              !isPreCadastroTitle(p.title) &&
-              !warmExtra.has(p.externalId) &&
-              !warmExtra.has(p.id),
-          );
-          if (stillNeed.length && enriched.length < pageSize) {
-            const resolved = await resolveStorefrontImageUrls(
-              stillNeed.map(hintFor),
-              { concurrency: 12, mode: 'fast', deadlineMs: 4_000 },
-            );
-            enriched = [
-              ...enriched,
-              ...applyResolved(stillNeed, resolved).filter(withCdnNow),
-            ];
-          }
-          const seen = new Set(pageItems.map((p) => p.id));
-          for (const p of enriched) {
-            if (seen.has(p.id)) continue;
-            const swapIdx = pageItems.findIndex((x) => !withCdnNow(x));
-            if (swapIdx >= 0) {
-              pageItems[swapIdx] = p;
-              seen.add(p.id);
-            } else if (pageItems.length < pageSize) {
-              pageItems.push(p);
-              seen.add(p.id);
-            }
-            if (pageItems.filter(withCdnNow).length >= pageSize) break;
-          }
-        } catch (err) {
-          console.warn('[suppliers] extra B2B image resolve failed', err);
-        }
-      }
-    }
 
     const withCdn = withCdnNow;
 
@@ -617,11 +582,8 @@ export class SuppliersService implements OnModuleInit {
         sku: options?.sku,
         title: options?.q,
       },
-      {
-        force: options?.force,
-        // force=1 allows HTML scrape; default fast B2B keeps thumbs snappy.
-        mode: options?.force ? 'full' : 'fast',
-      },
+      // Runs per <img>, so the slower product-page fallback never blocks the list.
+      { force: options?.force, mode: 'full' },
     );
     if (url) return { redirectUrl: url };
     return { notFound: true };

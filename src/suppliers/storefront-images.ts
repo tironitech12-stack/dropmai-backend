@@ -12,7 +12,13 @@ const CDN_IMAGE_RE =
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-type CacheEntry = { url: string | null; at: number; ver: number };
+/** `full` records that the product page was also tried, so a miss is final. */
+type CacheEntry = {
+  url: string | null;
+  at: number;
+  ver: number;
+  full?: boolean;
+};
 
 /** Bump to invalidate wrong CDN associations from looser matchers. */
 const CACHE_VERSION = 6;
@@ -25,7 +31,8 @@ const inFlight = new Map<string, Promise<string | null>>();
 export function invalidateStorefrontImageCache(productId?: string): void {
   if (productId) {
     cache.delete(String(productId));
-    inFlight.delete(String(productId));
+    inFlight.delete(`fast:${productId}`);
+    inFlight.delete(`full:${productId}`);
     return;
   }
   cache.clear();
@@ -102,10 +109,11 @@ async function fetchJson(
       redirect: 'follow',
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (res.status === 429 || res.status >= 500) return undefined;
     if (!res.ok) return null;
     return await res.json();
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -440,11 +448,15 @@ async function resolveFromB2bApi(
   hint: ImageResolveHint,
   timeoutMs = 8_000,
 ): Promise<string | null> {
+  // The second domain is a mirror: ask it only when the first one did not answer.
+  let answered = false;
   for (const base of storefrontBases()) {
+    if (answered) break;
     const detail = await fetchJson(
       `${base}/api_b2b/v1/produtos/${encodeURIComponent(hint.productId)}`,
       timeoutMs,
     );
+    if (detail !== undefined) answered = true;
     const fromDetail = firstImageFromPayload(detail);
     if (fromDetail) {
       const titleColors = hint.title ? colorTokens(hint.title) : [];
@@ -464,6 +476,7 @@ async function resolveFromB2bApi(
         `${base}/api_b2b/v1/produtos?busca=${encodeURIComponent(q)}`,
         timeoutMs,
       );
+      if (list !== undefined) answered = true;
       if (!Array.isArray(list) || !list.length) continue;
       const picked = pickBestFromList(list, hint);
       if (picked) return picked;
@@ -505,12 +518,14 @@ async function resolveOne(
   const now = Date.now();
   if (cached && cached.ver === CACHE_VERSION) {
     const ttl = cached.url ? positiveTtlMs : negativeTtlMs;
-    if (now - cached.at < ttl) return cached.url;
+    const final = Boolean(cached.url) || cached.full || mode === 'fast';
+    if (final && now - cached.at < ttl) return cached.url;
   } else if (cached) {
     cache.delete(productId);
   }
 
-  const pending = inFlight.get(productId);
+  const key = `${mode}:${productId}`;
+  const pending = inFlight.get(key);
   if (pending) return pending;
 
   const task = (async () => {
@@ -522,18 +537,23 @@ async function resolveOne(
       if (!url && mode === 'full') {
         url = await resolveFromProductPage(productId);
       }
-      cache.set(productId, { url, at: Date.now(), ver: CACHE_VERSION });
+      cache.set(productId, {
+        url,
+        at: Date.now(),
+        ver: CACHE_VERSION,
+        full: mode === 'full',
+      });
       return url;
     } catch (err) {
       console.warn('[storefront-images] resolve failed', productId, err);
       cache.set(productId, { url: null, at: Date.now(), ver: CACHE_VERSION });
       return null;
     } finally {
-      inFlight.delete(productId);
+      inFlight.delete(key);
     }
   })();
 
-  inFlight.set(productId, task);
+  inFlight.set(key, task);
   return task;
 }
 
