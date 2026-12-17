@@ -585,6 +585,15 @@ export function getCachedStorefrontImageUrl(
   return cached.url;
 }
 
+/** Puts back photo addresses saved before a restart. */
+export function primeStorefrontImages(urls: Record<string, string>): void {
+  for (const [productId, url] of Object.entries(urls)) {
+    if (!cache.has(productId)) {
+      cache.set(productId, { url, at: Date.now(), ver: CACHE_VERSION });
+    }
+  }
+}
+
 /** Apply only warm cache hits onto a hint list. */
 export function applyCachedStorefrontImages(
   hints: Array<string | ImageResolveHint>,

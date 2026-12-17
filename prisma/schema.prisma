@@ -207,6 +207,13 @@ model Supplier {
   products Product[]
 }
 
+/// Last good supplier catalogue, so a restart does not start from nothing.
+model SupplierCatalogCache {
+  supplierCode String   @id
+  payload      Json
+  savedAt      DateTime @default(now()) @updatedAt
+}
+
 model Product {
   id               String   @id @default(cuid())
   supplierId       String

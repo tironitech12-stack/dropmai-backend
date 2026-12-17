@@ -6,6 +6,7 @@ import {
   applyCachedStorefrontImages,
   isPreCadastroTitle,
   normalizeCatalogImageUrl,
+  primeStorefrontImages,
   resolveStorefrontImageUrl,
   resolveStorefrontImageUrls,
   warmStorefrontImageCache,
@@ -29,6 +30,21 @@ type CatalogDto = {
   featured: boolean;
   showOnB2b: boolean;
 };
+
+type SavedCatalog = {
+  products: SupplierProduct[];
+  categories: Array<{ id: string; name: string; parentId: string | null }>;
+  source: string;
+  images: Record<string, string>;
+};
+
+/** Only the supplier flags that `toDto` reads; the full row is too big to store. */
+const SAVED_RAW_KEYS = [
+  'exibir_no_b2b',
+  'destaque',
+  'exibir_destaque',
+  'produto_destaque',
+];
 
 @Injectable()
 export class SuppliersService implements OnModuleInit {
@@ -60,6 +76,78 @@ export class SuppliersService implements OnModuleInit {
     }
   }
 
+  private restoring: Promise<void> | null = null;
+  /** True while the memory snapshot still is the one read from the database. */
+  private restored = false;
+  private lastSaved = '';
+
+  private restoreSavedCatalog(): Promise<void> {
+    this.restoring ??= (async () => {
+      if (!isDatabaseConfigured()) return;
+      try {
+        const row = await this.prisma.supplierCatalogCache.findUnique({
+          where: { supplierCode: 'xnamai' },
+        });
+        const saved = row?.payload as unknown as SavedCatalog | undefined;
+        if (!saved?.products?.length || this.liveCache) return;
+        for (const p of saved.products) this.memoryCatalog.set(p.externalId, p);
+        primeStorefrontImages(saved.images ?? {});
+        this.restored = true;
+        // `at: 0` serves it right away and refreshes in background.
+        this.liveCache = {
+          at: 0,
+          products: saved.products,
+          categories: saved.categories,
+          mode: 'live',
+          source: saved.source,
+        };
+      } catch (err) {
+        console.warn('[suppliers] saved catalog unavailable', err);
+      }
+    })();
+    return this.restoring;
+  }
+
+  private async saveCatalog(
+    snapshot: NonNullable<SuppliersService['liveCache']>,
+  ) {
+    if (!isDatabaseConfigured()) return;
+    const payload: SavedCatalog = {
+      categories: snapshot.categories,
+      source: snapshot.source,
+      images: Object.fromEntries(
+        applyCachedStorefrontImages(
+          snapshot.products.map((p) => p.externalId),
+        ),
+      ),
+      products: snapshot.products.map((p) => {
+        const raw = (p.raw ?? {}) as Record<string, unknown>;
+        return {
+          ...p,
+          raw: Object.fromEntries(
+            SAVED_RAW_KEYS.filter((key) => raw[key] != null).map((key) => [
+              key,
+              raw[key],
+            ]),
+          ),
+        };
+      }),
+    };
+    const text = JSON.stringify(payload);
+    if (text === this.lastSaved) return;
+    try {
+      const data = { payload: JSON.parse(text) as Prisma.InputJsonValue };
+      await this.prisma.supplierCatalogCache.upsert({
+        where: { supplierCode: 'xnamai' },
+        create: { supplierCode: 'xnamai', ...data },
+        update: data,
+      });
+      this.lastSaved = text;
+    } catch (err) {
+      console.warn('[suppliers] could not save the catalog', err);
+    }
+  }
+
   /** Warm the supplier snapshot at boot so the first panel visit is not a cold fetch. */
   onModuleInit() {
     if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) return;
@@ -71,7 +159,11 @@ export class SuppliersService implements OnModuleInit {
 
   /** Supplier-side source of truth for one product; the browser is never trusted for these fields. */
   async findImportProduct(externalId: string): Promise<SupplierProduct | undefined> {
-    const live = await this.loadLiveCatalog().catch(() => null);
+    let live = await this.loadLiveCatalog().catch(() => null);
+    // A saved snapshot is fine to browse, but cost and stock must be current.
+    if (this.restored) {
+      live = await this.refreshLiveCatalog().catch(() => live);
+    }
     const fromLive = live?.products.find(
       (product) => product.externalId === externalId && product.active,
     );
@@ -117,6 +209,7 @@ export class SuppliersService implements OnModuleInit {
   }
 
   private async loadLiveCatalog(forceMock?: boolean) {
+    if (!this.liveCache && !forceMock) await this.restoreSavedCatalog();
     const now = Date.now();
     const cached = this.liveCache;
     const fresh = cached && now - cached.at < this.liveTtlFor(cached);
@@ -147,6 +240,7 @@ export class SuppliersService implements OnModuleInit {
           () => reject(new Error('Catálogo Xnamai demorou demais para responder')),
           this.liveLoadDeadlineMs,
         );
+        timer.unref();
       });
       const load = this.fetchLiveCatalog(false);
       // If the deadline wins, the real load keeps going and still fills the cache.
@@ -221,6 +315,20 @@ export class SuppliersService implements OnModuleInit {
           )
         : merged;
 
+    // Never trade a good catalogue for an empty or half-fetched one.
+    const previous = this.liveCache;
+    const partial = 'partial' in fetched && fetched.partial === true;
+    if (
+      !forceMock &&
+      previous?.mode === 'live' &&
+      previous.products.length > products.length &&
+      (partial || products.length === 0)
+    ) {
+      previous.at = now;
+      return previous;
+    }
+
+    this.restored = false;
     this.liveCache = {
       at: now,
       products,
@@ -231,6 +339,9 @@ export class SuppliersService implements OnModuleInit {
           ? `${fetched.source}+mercos-enrich`
           : fetched.source,
     };
+    if (this.liveCache.mode === 'live' && products.length && !partial) {
+      void this.saveCatalog(this.liveCache);
+    }
     return this.liveCache;
   }
 

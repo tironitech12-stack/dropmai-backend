@@ -330,6 +330,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
         if (biKey) headers['X-API-Key'] = biKey;
 
         const products: SupplierProduct[] = [];
+        let partial = false;
         const maxPages = Math.min(35, Math.ceil(Math.max(limit, 100) / 100));
         // Gentle parallelism — BI free tier rate-limits aggressive bursts.
         for (let start = 1; start <= maxPages; start += 3) {
@@ -343,6 +344,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
               const res = await timedFetch(url, { headers });
               if (!res.ok) {
                 console.warn(`[xnamai-adapter] analytics page ${page} HTTP ${res.status}`);
+                partial = true;
                 return [] as SupplierProduct[];
               }
               const data = (await res.json()) as { items?: BiProductRow[] };
@@ -369,6 +371,7 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
             nextCursor: null as string | null,
             mode: 'live' as const,
             source: 'xnamai-bi-analytics',
+            partial,
           };
         }
       } catch (err) {
