@@ -234,23 +234,18 @@ export class SuppliersService implements OnModuleInit {
   private refreshLiveCatalog(forceMock?: boolean) {
     if (forceMock) return this.fetchLiveCatalog(true);
     if (!this.liveLoad) {
-      let timer: NodeJS.Timeout | undefined;
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('CatÃ¡logo Xnamai demorou demais para responder')),
-          this.liveLoadDeadlineMs,
-        );
-        timer.unref();
-      });
-      const load = this.fetchLiveCatalog(false);
-      // If the deadline wins, the real load keeps going and still fills the cache.
-      load.catch(() => undefined);
-      this.liveLoad = Promise.race([load, deadline]).finally(() => {
-        clearTimeout(timer);
+      this.liveLoad = this.fetchLiveCatalog(false).finally(() => {
         this.liveLoad = null;
       });
     }
-    return this.liveLoad;
+    // Only the caller times out. A later request must share the ongoing scan.
+    const load = this.liveLoad;
+    let timer: NodeJS.Timeout;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Catálogo Xnamai demorou demais para responder')), this.liveLoadDeadlineMs);
+      timer.unref();
+    });
+    return Promise.race([load, deadline]).finally(() => clearTimeout(timer));
   }
 
   private readonly liveLoadDeadlineMs = 45_000;
@@ -321,7 +316,7 @@ export class SuppliersService implements OnModuleInit {
     if (
       !forceMock &&
       previous?.mode === 'live' &&
-      previous.products.length > products.length &&
+      previous.products.length > 0 &&
       (partial || products.length === 0)
     ) {
       previous.at = now;
