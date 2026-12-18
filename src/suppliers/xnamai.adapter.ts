@@ -147,6 +147,9 @@ function adaptorConfigured(): boolean {
 }
 
 /** Every upstream call is bounded: a cold or hung supplier must never hang the panel. */
+/** Safety stop for the Mercos loop; the real catalogue ends long before. */
+const ADAPTOR_MAX_PAGES = 500;
+
 const UPSTREAM_TIMEOUT_MS = Number(process.env.XNAMAI_UPSTREAM_TIMEOUT_MS) > 0
   ? Number(process.env.XNAMAI_UPSTREAM_TIMEOUT_MS)
   : 15_000;
@@ -380,13 +383,15 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
     }
 
     if (adaptorUrl && adaptorKey) {
+      // Mercos lists oldest change first, so stopping early drops the newest products.
+      const byId = new Map<string, SupplierProduct>();
+      let cursor: string | null | undefined = options?.cursor ?? null;
+      let pages = 0;
+      let partial = false;
+      const full = Boolean(options?.fullCatalog);
+      const maxPages = full ? ADAPTOR_MAX_PAGES : 1;
       try {
-        const products: SupplierProduct[] = [];
-        let cursor: string | null | undefined = options?.cursor ?? null;
-        let pages = 0;
-        const maxPages = options?.fullCatalog ? 40 : 1;
-
-        while (pages < maxPages && products.length < Math.max(limit, 500)) {
+        while (pages < maxPages && (full || byId.size < Math.max(limit, 500))) {
           const qs = new URLSearchParams();
           if (cursor) qs.set('alterado_apos', cursor);
           const url = `${adaptorUrl}/v1/products${qs.toString() ? `?${qs}` : ''}`;
@@ -398,21 +403,34 @@ export class XnamaiCatalogAdapter implements SupplierCatalogAdapter {
           const batch = (page.data ?? [])
             .map(mapMercosRow)
             .filter((p) => p.externalId);
-          products.push(...batch);
+          // A row changed again later replaces its older copy.
+          for (const p of batch) byId.set(p.externalId, p);
           pages += 1;
           const next = page.nextCursor ?? null;
           if (!next || next === cursor || batch.length === 0) break;
           cursor = next;
-          if (!options?.fullCatalog) break;
+          if (!full) break;
+          if (pages >= maxPages) partial = true;
         }
-
         return {
-          products: products.slice(0, Math.max(limit, products.length)),
+          products: [...byId.values()],
           nextCursor: cursor ?? null,
           mode: 'live' as const,
           source: 'mercos-adaptor',
+          ...(partial ? { partial } : {}),
         };
       } catch (err) {
+        if (byId.size > 0) {
+          // Keep what arrived, flagged so it never replaces a better catalogue.
+          console.warn('[xnamai-adapter] adaptor stopped midway', err);
+          return {
+            products: [...byId.values()],
+            nextCursor: cursor ?? null,
+            mode: 'live' as const,
+            source: 'mercos-adaptor',
+            partial: true,
+          };
+        }
         console.warn('[xnamai-adapter] adaptor failed, trying BI simple', err);
       }
     }
